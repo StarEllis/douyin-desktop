@@ -6,9 +6,9 @@
 // @match *://*.iesdouyin.com/*
 // @exclude *://lf-zt.douyin.com*
 // @grant none
-// @version 5.1
-// @changelog 适配抖音新版播放器界面，优化工具栏布局、换行与点击；每个屏蔽关键字可单独设置名称/简介/标签范围；关键字导入导出升级为JSON并兼容旧TXT；
-// @description 自动跳过直播、智能屏蔽关键字（自动不感兴趣）、跳过广告、最高分辨率、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、数据统计面板（数量/时长/热力图）
+// @version 5.7
+// @changelog 内容屏蔽的“平台提示”分组新增“作品含 AI 生成内容”独立选项，默认关闭，与疑似 AI 提示分别控制，沿用内容屏蔽总开关和按 R 设置；
+// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、数据统计面板（数量/时长/热力图）
 // @author Frequenk
 // @license GPL-3.0 License
 // @run-at document-start
@@ -107,7 +107,12 @@
           pressR: this.loadPressRSetting(),
           blockName: this.loadBlockNameSetting(),
           blockDesc: this.loadBlockDescSetting(),
-          blockTags: this.loadBlockTagsSetting()
+          blockTags: this.loadBlockTagsSetting(),
+          blockAIGenerated: this.loadBlockAIGeneratedSetting(),
+          blockAIContained: this.loadBlockAIContainedSetting(),
+          blockAIDeclared: this.loadBlockAIDeclaredSetting(),
+          blockPersonalOpinion: this.loadBlockPersonalOpinionSetting(),
+          blockFictional: this.loadBlockFictionalSetting()
         },
         skipAd: { enabled: this.getDefaultEnabledState("skipAd"), key: "skipAd" },
         onlyResolution: {
@@ -378,6 +383,41 @@
       this.config.blockKeywords.blockTags = enabled;
       localStorage.setItem("douyin_block_tags_enabled", enabled.toString());
     }
+    loadBlockAIGeneratedSetting() {
+      return localStorage.getItem("douyin_block_ai_generated_enabled") === "true";
+    }
+    saveBlockAIGeneratedSetting(enabled) {
+      this.config.blockKeywords.blockAIGenerated = enabled;
+      localStorage.setItem("douyin_block_ai_generated_enabled", enabled.toString());
+    }
+    loadBlockAIContainedSetting() {
+      return localStorage.getItem("douyin_block_ai_contained_enabled") === "true";
+    }
+    saveBlockAIContainedSetting(enabled) {
+      this.config.blockKeywords.blockAIContained = enabled;
+      localStorage.setItem("douyin_block_ai_contained_enabled", enabled.toString());
+    }
+    loadBlockAIDeclaredSetting() {
+      return localStorage.getItem("douyin_block_ai_declared_enabled") === "true";
+    }
+    saveBlockAIDeclaredSetting(enabled) {
+      this.config.blockKeywords.blockAIDeclared = enabled;
+      localStorage.setItem("douyin_block_ai_declared_enabled", enabled.toString());
+    }
+    loadBlockPersonalOpinionSetting() {
+      return localStorage.getItem("douyin_block_personal_opinion_enabled") === "true";
+    }
+    saveBlockPersonalOpinionSetting(enabled) {
+      this.config.blockKeywords.blockPersonalOpinion = enabled;
+      localStorage.setItem("douyin_block_personal_opinion_enabled", enabled.toString());
+    }
+    loadBlockFictionalSetting() {
+      return localStorage.getItem("douyin_block_fictional_enabled") === "true";
+    }
+    saveBlockFictionalSetting(enabled) {
+      this.config.blockKeywords.blockFictional = enabled;
+      localStorage.setItem("douyin_block_fictional_enabled", enabled.toString());
+    }
     saveDefaultEnabledState(key, enabled) {
       if (!this.isToggleButtonStateKey(key)) {
         return;
@@ -439,7 +479,8 @@
     ].join(", "),
     adIndicator: 'svg[viewBox="0 0 30 16"]',
     videoElement: "video",
-    videoDesc: '[data-e2e="video-desc"]'
+    videoDesc: '[data-e2e="video-desc"]',
+    officialContentIndicator: ".safetyBar"
   };
 
   // src/utils/dom.js
@@ -526,8 +567,8 @@
       }
       this.sendKeyEvent("z", "KeyZ", 90);
     }
-    pressR() {
-      this.notificationManager.showMessage("\u5C4F\u853D\u8D26\u53F7: \u{1F6AB} \u4E0D\u611F\u5174\u8DA3");
+    pressR(reason = "\u5185\u5BB9\u5C4F\u853D") {
+      this.notificationManager.showMessage(`${reason}: \u{1F6AB} \u4E0D\u611F\u5174\u8DA3`);
       this.sendKeyEvent("r", "KeyR", 82);
     }
     toggleCleanScreen() {
@@ -1201,7 +1242,7 @@
           defaultStateType: "toggle"
         },
         {
-          text: "\u8D26\u53F7\u5C4F\u853D",
+          text: "\u5185\u5BB9\u5C4F\u853D",
           className: "block-account-keyword-button",
           configKey: "blockKeywords",
           defaultStateKey: "blockKeywords",
@@ -2376,9 +2417,14 @@
       const blockNameEnabled = this.config.get("blockKeywords").blockName;
       const blockDescEnabled = this.config.get("blockKeywords").blockDesc;
       const blockTagsEnabled = this.config.get("blockKeywords").blockTags;
+      const blockAIGeneratedEnabled = this.config.get("blockKeywords").blockAIGenerated;
+      const blockAIContainedEnabled = this.config.get("blockKeywords").blockAIContained;
+      const blockAIDeclaredEnabled = this.config.get("blockKeywords").blockAIDeclared;
+      const blockPersonalOpinionEnabled = this.config.get("blockKeywords").blockPersonalOpinion;
+      const blockFictionalEnabled = this.config.get("blockKeywords").blockFictional;
       const content = `
                 <div style="color: rgba(255, 255, 255, 0.7); margin-bottom: 15px; font-size: 12px;">
-                    \u5305\u542B\u8FD9\u4E9B\u5173\u952E\u5B57\u7684\u5185\u5BB9\u5C06\u88AB\u81EA\u52A8\u8DF3\u8FC7
+                    \u547D\u4E2D\u5173\u952E\u5B57\u6216\u5DF2\u542F\u7528\u7684\u5B98\u65B9\u6807\u8BC6\u89C4\u5219\u65F6\uFF0C\u6309\u4E0B\u65B9\u8BBE\u7F6E\u6807\u8BB0\u201C\u4E0D\u611F\u5174\u8DA3\u201D\u6216\u8DF3\u8FC7
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
@@ -2394,7 +2440,40 @@
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u68C0\u6D4B\u8303\u56F4\uFF1A</div>
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u4F5C\u8005\u58F0\u660E\uFF1A</div>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
+                        <input type="checkbox" class="block-personal-opinion-checkbox" ${blockPersonalOpinionEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u4E2A\u4EBA\u89C2\u70B9\uFF0C\u4EC5\u4F9B\u53C2\u8003
+                    </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
+                        <input type="checkbox" class="block-fictional-checkbox" ${blockFictionalEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u865A\u6784\u6F14\u7ECE\uFF0C\u4EC5\u4F9B\u5A31\u4E50
+                    </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-ai-declared-checkbox" ${blockAIDeclaredEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u5185\u5BB9\u7531 AI \u751F\u6210
+                    </label>
+                </div>
+
+                <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5E73\u53F0\u63D0\u793A\uFF1A</div>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
+                        <input type="checkbox" class="block-ai-generated-checkbox" ${blockAIGeneratedEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u7591\u4F3C\u4F7F\u7528\u4E86 AI \u751F\u6210\u6280\u672F\uFF0C\u8BF7\u8C28\u614E\u7504\u522B
+                    </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-ai-contained-checkbox" ${blockAIContainedEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9
+                    </label>
+                </div>
+
+                <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4\uFF1A</div>
                     <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
                         <input type="checkbox" class="block-name-checkbox" ${blockNameEnabled ? "checked" : ""}
                                style="margin-right: 8px; transform: scale(1.2);">
@@ -2432,19 +2511,32 @@
                 </div>
                 <div class="keyword-list" style="margin-bottom: 15px; max-height: 200px; overflow-y: auto;"></div>
             `;
-      const dialog = UIFactory.createDialog("keyword-setting-dialog", "\u7BA1\u7406\u5C4F\u853D\u5173\u952E\u5B57", content, () => {
+      const dialog = UIFactory.createDialog("keyword-setting-dialog", "\u5185\u5BB9\u5C4F\u853D\u8BBE\u7F6E", content, () => {
         const pressRCheckbox = dialog.querySelector(".press-r-checkbox");
         const blockNameCheckbox = dialog.querySelector(".block-name-checkbox");
         const blockDescCheckbox = dialog.querySelector(".block-desc-checkbox");
         const blockTagsCheckbox = dialog.querySelector(".block-tags-checkbox");
+        const blockAIGeneratedCheckbox = dialog.querySelector(".block-ai-generated-checkbox");
+        const blockAIContainedCheckbox = dialog.querySelector(".block-ai-contained-checkbox");
+        const blockAIDeclaredCheckbox = dialog.querySelector(".block-ai-declared-checkbox");
+        const blockPersonalOpinionCheckbox = dialog.querySelector(".block-personal-opinion-checkbox");
+        const blockFictionalCheckbox = dialog.querySelector(".block-fictional-checkbox");
         this.config.saveKeywords(tempKeywords, tempKeywordScopes);
         this.config.savePressRSetting(pressRCheckbox.checked);
         this.config.saveBlockNameSetting(blockNameCheckbox.checked);
         this.config.saveBlockDescSetting(blockDescCheckbox.checked);
         this.config.saveBlockTagsSetting(blockTagsCheckbox.checked);
-        this.notificationManager.showMessage("\u{1F6AB} \u5C4F\u853D\u5173\u952E\u5B57: \u8BBE\u7F6E\u5DF2\u66F4\u65B0");
+        this.config.saveBlockAIGeneratedSetting(blockAIGeneratedCheckbox.checked);
+        this.config.saveBlockAIContainedSetting(blockAIContainedCheckbox.checked);
+        this.config.saveBlockAIDeclaredSetting(blockAIDeclaredCheckbox.checked);
+        this.config.saveBlockPersonalOpinionSetting(blockPersonalOpinionCheckbox.checked);
+        this.config.saveBlockFictionalSetting(blockFictionalCheckbox.checked);
+        this.notificationManager.showMessage("\u{1F6AB} \u5185\u5BB9\u5C4F\u853D: \u8BBE\u7F6E\u5DF2\u66F4\u65B0");
         return true;
       });
+      dialog.style.maxHeight = "85vh";
+      dialog.style.overflowY = "auto";
+      dialog.style.boxSizing = "border-box";
       const addKeyword = () => {
         const input = dialog.querySelector(".keyword-input");
         const keyword = input.value.trim();
@@ -2480,6 +2572,21 @@
       dialog.querySelector(".block-tags-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
       });
+      dialog.querySelector(".block-ai-generated-checkbox").addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      dialog.querySelector(".block-ai-contained-checkbox").addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      dialog.querySelector(".block-ai-declared-checkbox").addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      dialog.querySelector(".block-personal-opinion-checkbox").addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      dialog.querySelector(".block-fictional-checkbox").addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
       const exportKeywords = () => {
         const content2 = JSON.stringify({
           type: "douyin-enhancer-keywords",
@@ -2498,7 +2605,7 @@
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        this.notificationManager.showMessage("\u{1F4BE} \u5C4F\u853D\u8D26\u53F7: \u5173\u952E\u5B57\u5DF2\u5BFC\u51FA");
+        this.notificationManager.showMessage("\u{1F4BE} \u5185\u5BB9\u5C4F\u853D: \u5173\u952E\u5B57\u5DF2\u5BFC\u51FA");
       };
       dialog.querySelector(".export-keywords").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2517,7 +2624,7 @@
               const entries = parseImportedContent(content2, file.name);
               if (entries && mergeImportedEntries(entries)) {
                 updateList();
-                this.notificationManager.showMessage("\u{1F4C1} \u5C4F\u853D\u8D26\u53F7: \u5173\u952E\u5B57\u5BFC\u5165\u6210\u529F");
+                this.notificationManager.showMessage("\u{1F4C1} \u5185\u5BB9\u5C4F\u853D: \u5173\u952E\u5B57\u5BFC\u5165\u6210\u529F");
               } else {
                 alert("\u6587\u4EF6\u5185\u5BB9\u4E3A\u7A7A\u6216\u683C\u5F0F\u4E0D\u6B63\u786E\uFF01");
               }
@@ -2580,9 +2687,11 @@
       this.config = config;
       this.API_URL = "http://localhost:11434/api/generate";
       this.checkSchedule = [0, 1e3, 2500, 4e3, 6e3, 8e3];
+      this.requestEpoch = 0;
       this.reset();
     }
     reset() {
+      this.cancel();
       this.currentCheckIndex = 0;
       this.checkResults = [];
       this.consecutiveYes = 0;
@@ -2592,6 +2701,13 @@
       this.hasLiked = false;
       this.isProcessing = false;
     }
+    cancel() {
+      this.requestEpoch++;
+      this.stopChecking = true;
+    }
+    isCurrentRequest(epoch, videoKey) {
+      return epoch === this.requestEpoch && !this.stopChecking && this.config.isEnabled("aiPreference") && videoKey === this.videoController.getCurrentVideoKey();
+    }
     shouldCheck(videoPlayTime) {
       return !this.isProcessing && !this.stopChecking && !this.hasSkipped && this.currentCheckIndex < this.checkSchedule.length && videoPlayTime >= this.checkSchedule[this.currentCheckIndex];
     }
@@ -2599,16 +2715,24 @@
       if (this.isProcessing || this.stopChecking || this.hasSkipped)
         return;
       this.isProcessing = true;
+      const epoch = this.requestEpoch;
+      const videoKey = this.videoController.getCurrentVideoKey();
       try {
         const base64Image = await this.captureFrame(videoEl, container);
+        if (!this.isCurrentRequest(epoch, videoKey))
+          return;
         if (!base64Image) {
           console.log("\u3010AI\u68C0\u6D4B\u3011\u622A\u56FE\u4E3A\u7A7A\uFF0C\u7B49\u5F85\u4E0B\u4E00\u8F6E\u91CD\u8BD5");
           return;
         }
         const aiResponse = await this.callAI(base64Image);
+        if (!this.isCurrentRequest(epoch, videoKey))
+          return;
         this.handleResponse(aiResponse);
         this.currentCheckIndex++;
       } catch (error) {
+        if (!this.isCurrentRequest(epoch, videoKey))
+          return;
         console.error("AI\u5224\u65AD\u529F\u80FD\u51FA\u9519:", error);
         const provider = this.config.get("aiPreference").provider;
         UIFactory.showErrorDialog(provider, this.extractErrorDetails(provider, error));
@@ -2616,7 +2740,9 @@
         UIManager.updateToggleButtons("ai-preference-button", false);
         this.stopChecking = true;
       } finally {
-        this.isProcessing = false;
+        if (epoch === this.requestEpoch) {
+          this.isProcessing = false;
+        }
       }
     }
     async captureFrame(videoEl, container = null) {
@@ -2810,6 +2936,13 @@
   };
 
   // src/core/VideoDetectionStrategies.js
+  var OFFICIAL_CONTENT_RULES = [
+    { key: "blockPersonalOpinion", text: "\u4E2A\u4EBA\u89C2\u70B9\uFF0C\u4EC5\u4F9B\u53C2\u8003", reason: "\u4E2A\u4EBA\u89C2\u70B9\u5185\u5BB9" },
+    { key: "blockFictional", text: "\u865A\u6784\u6F14\u7ECE\uFF0C\u4EC5\u4F9B\u5A31\u4E50", reason: "\u865A\u6784\u6F14\u7ECE\u5185\u5BB9" },
+    { key: "blockAIGenerated", text: "\u7591\u4F3C\u4F7F\u7528\u4E86AI\u751F\u6210\u6280\u672F\uFF0C\u8BF7\u8C28\u614E\u7504\u522B", reason: "\u7591\u4F3C AI \u751F\u6210\u5185\u5BB9" },
+    { key: "blockAIContained", text: "\u4F5C\u54C1\u542BAI\u751F\u6210\u5185\u5BB9", reason: "\u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9" },
+    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" }
+  ];
   var VideoDetectionStrategies = class {
     constructor(config, videoController, notificationManager, statsTracker = null) {
       this.config = config;
@@ -2817,9 +2950,31 @@
       this.notificationManager = notificationManager;
       this.statsTracker = statsTracker;
       this.resolutionSkipped = false;
+      this.officialContentHandled = false;
     }
     reset() {
       this.resolutionSkipped = false;
+      this.officialContentHandled = false;
+    }
+    checkOfficialContent(container) {
+      if (this.officialContentHandled)
+        return true;
+      if (!this.config.isEnabled("blockKeywords"))
+        return false;
+      const blockConfig = this.config.get("blockKeywords");
+      if (!OFFICIAL_CONTENT_RULES.some((rule) => blockConfig[rule.key]))
+        return false;
+      const labels = Array.from(container.querySelectorAll(SELECTORS.officialContentIndicator)).map((element) => element.textContent.replace(/\s+/g, "").replace(/^作者声明：/, ""));
+      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && labels.includes(rule.text));
+      if (!matchedRule)
+        return false;
+      this.officialContentHandled = true;
+      if (blockConfig.pressR) {
+        this.videoController.pressR(`\u5185\u5BB9\u5C4F\u853D\uFF08${matchedRule.reason}\uFF09`);
+      } else {
+        this.videoController.skip(`\u{1F6AB} \u5185\u5BB9\u5C4F\u853D\uFF1A${matchedRule.reason}`);
+      }
+      return true;
     }
     checkAd(container) {
       if (!this.config.isEnabled("skipAd"))
@@ -3566,6 +3721,12 @@
       if (this.handleNewVideo(currentVideoUrl)) {
         return;
       }
+      if (this.strategies.checkOfficialContent(activeContainer)) {
+        if (!this.aiDetector.stopChecking) {
+          this.aiDetector.cancel();
+        }
+        return;
+      }
       if (this.handleSpeedMode(videoEl)) {
         return;
       }
@@ -3708,12 +3869,17 @@
   ];
   var QUALITY_PLUGIN_SELECTOR = ".QualitySwitchNewPlugin";
   var QUALITY_TRIGGER_SELECTOR = '[data-e2e="quality"]';
-  var QUALITY_OPTION_SELECTORS = [
-    '[data-e2e="quality-selector"] .J1oLRAwo',
-    '[data-e2e="quality-selector"] .L5MQ4Qvg .yaQJImEq',
-    '[data-e2e="quality-selector"] .L5MQ4Qvg'
+  var PURIFICATION_KEY = "douyin-enhancer-live-defaults";
+  var PURIFICATION_OPTIONS = [
+    { key: "danmaku", label: "\u5F39\u5E55\u5F00\u5173" },
+    { key: "giftDanmaku", label: "\u9001\u793C\u4FE1\u606F", nativeLabel: "\u9001\u793C\u4FE1\u606F" },
+    { key: "lotteryDanmaku", label: "\u798F\u888B\u53E3\u4EE4", nativeLabel: "\u798F\u888B\u53E3\u4EE4" },
+    { key: "giftEffects", label: "\u5C4F\u853D\u793C\u7269\u7279\u6548", inverted: true }
   ];
-  var QUALITY_TEXT_SELECTORS = [".xMYYJi25", ".IUilDqvc"];
+  var PURIFICATION_GROUPS = [
+    { selector: '[data-e2e="danmaku-setting-icon"]', keys: ["giftDanmaku", "lotteryDanmaku", "danmaku"] },
+    { selector: '[data-e2e="gift-setting"]', keys: ["giftEffects"] }
+  ];
   var PRIORITY_ORDER = ["\u539F\u753B", "\u84DD\u5149", "\u8D85\u6E05", "\u9AD8\u6E05", "\u6807\u6E05"];
   var LiveEnhancer = class {
     constructor() {
@@ -3721,6 +3887,17 @@
       this.isAutoHighResEnabled = true;
       this.lastTriggerAttemptAt = 0;
       this.autoApplyReadyAt = Date.now() + APPLY_DELAY_MS;
+      this.purificationDefaults = {
+        danmaku: true,
+        giftDanmaku: true,
+        lotteryDanmaku: true,
+        giftEffects: true,
+        ...JSON.parse(localStorage.getItem(PURIFICATION_KEY) || "{}")
+      };
+      this.roomKey = "";
+      this.appliedDefaults = /* @__PURE__ */ new Set();
+      this.purificationMenu = null;
+      this.pendingQuality = null;
       this.init();
     }
     init() {
@@ -3729,12 +3906,24 @@
     }
     mainLoop() {
       if (!this.isSupportedLivePage()) {
+        this.closePurificationMenu();
+        this.roomKey = "";
         return;
+      }
+      const roomKey = window.location.hostname + window.location.pathname;
+      if (roomKey !== this.roomKey) {
+        this.closePurificationMenu();
+        this.roomKey = roomKey;
+        this.appliedDefaults.clear();
+        this.pendingQuality = null;
+        this.isAutoHighResEnabled = true;
+        this.autoApplyReadyAt = Date.now() + APPLY_DELAY_MS;
       }
       this.injectStyles();
       this.insertButton();
       this.syncButtonState();
       this.applyHighestResolution();
+      this.applyPurificationDefaults();
     }
     isSupportedLivePage() {
       return window.location.hostname === "live.douyin.com" || window.location.hostname === "www.douyin.com" && (window.location.pathname.startsWith("/root/live/") || window.location.pathname.startsWith("/follow/live"));
@@ -3746,6 +3935,18 @@
       const style = document.createElement("style");
       style.id = STYLE_ID;
       style.textContent = `
+            [data-dy-live-defaults-loading] > :not([data-e2e]) { visibility: hidden !important; pointer-events: none !important; }
+            .dy-live-purification { position: relative; z-index: 20; pointer-events: auto; color: rgba(255,255,255,.9); font-size: 13px; cursor: pointer; padding: 8px; white-space: nowrap; }
+            .dy-live-purification-panel { display: none; position: absolute; bottom: 100%; right: 0; width: 260px; box-sizing: border-box; padding: 16px; background: #252632; border-radius: 8px; box-shadow: 0 4px 16px #0006; cursor: default; white-space: normal; text-align: left; line-height: 1.5; }
+            .dy-live-purification:hover .dy-live-purification-panel,
+            .dy-live-purification:focus-within .dy-live-purification-panel { display: block; }
+            .dy-live-purification-panel label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; cursor: pointer; }
+            .dy-live-purification-panel input { appearance: none; position: relative; flex: 0 0 28px; width: 28px; height: 16px; margin: 0; padding: 0; border: none; border-radius: 999px; background: rgba(255,255,255,.26); cursor: pointer; transition: background .18s ease; }
+            .dy-live-purification-panel input::before { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .18s ease; }
+            .dy-live-purification-panel input:checked { background: #fe2c55; }
+            .dy-live-purification-panel input:checked::before { transform: translateX(12px); }
+            .dy-live-purification-panel input:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+            .dy-live-purification-panel p { margin: 10px 0 0; font-size: 12px; line-height: 1.6; color: #aaa; white-space: normal; overflow-wrap: anywhere; }
             .${BUTTON_SLOT_CLASS} {
                 display: flex;
                 align-items: center;
@@ -3820,6 +4021,9 @@
       if (!toolbar) {
         return;
       }
+      if (!toolbar.querySelector(".dy-live-purification")) {
+        toolbar.appendChild(this.createPurificationPanel());
+      }
       let slot = toolbar.querySelector(`.${BUTTON_SLOT_CLASS}`);
       if (!slot) {
         slot = this.createButton();
@@ -3880,6 +4084,7 @@
             </div>
         `;
       const toggle = () => {
+        this.pendingQuality = null;
         this.isAutoHighResEnabled = !this.isAutoHighResEnabled;
         this.lastTriggerAttemptAt = 0;
         this.autoApplyReadyAt = this.isAutoHighResEnabled ? Date.now() + APPLY_DELAY_MS : 0;
@@ -3916,6 +4121,10 @@
       }
       const playerRoot = this.getLivePlayerRoot();
       const currentQuality = this.getCurrentQualityLabel(playerRoot);
+      if (this.pendingQuality && currentQuality === this.pendingQuality) {
+        this.disableAutoHighRes(`\u{1F4FA} \u76F4\u64AD\u5206\u8FA8\u7387\uFF1A\u5DF2\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${currentQuality}`);
+        return;
+      }
       const options = this.getQualityOptions(playerRoot);
       if (options.length === 0) {
         this.tryOpenQualityMenu(playerRoot);
@@ -3927,10 +4136,12 @@
         return;
       }
       bestOption.element.click();
-      this.disableAutoHighRes(`\u{1F4FA} \u76F4\u64AD\u5206\u8FA8\u7387\uFF1A\u5DF2\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${bestOption.label}`);
+      this.pendingQuality = bestOption.label;
+      this.autoApplyReadyAt = Date.now() + MENU_RETRY_INTERVAL_MS;
     }
     disableAutoHighRes(message) {
       this.isAutoHighResEnabled = false;
+      this.pendingQuality = null;
       this.autoApplyReadyAt = 0;
       this.syncButtonState();
       this.notificationManager.showMessage(message);
@@ -3943,18 +4154,16 @@
     getQualityOptions(playerRoot) {
       const root = playerRoot || document;
       const optionMap = /* @__PURE__ */ new Map();
-      QUALITY_OPTION_SELECTORS.forEach((selector) => {
-        root.querySelectorAll(selector).forEach((element) => {
-          const label = this.normalizeQualityLabel(this.extractQualityLabel(element));
-          const priority = PRIORITY_ORDER.indexOf(label);
-          if (priority === -1) {
-            return;
-          }
-          optionMap.set(label, {
-            element,
-            label,
-            priority
-          });
+      root.querySelectorAll('[data-e2e="quality-selector"] > div').forEach((element) => {
+        const label = this.normalizeQualityLabel(element.textContent);
+        const priority = PRIORITY_ORDER.indexOf(label);
+        if (priority === -1) {
+          return;
+        }
+        optionMap.set(label, {
+          element: Array.from(element.querySelectorAll("div")).at(-1),
+          label,
+          priority
         });
       });
       return Array.from(optionMap.values()).sort((a, b) => a.priority - b.priority);
@@ -3978,15 +4187,104 @@
     normalizeQualityLabel(text) {
       return String(text || "").replace(/\s+/g, "").trim();
     }
-    extractQualityLabel(element) {
+    createPurificationPanel() {
+      const container = document.createElement("div");
+      container.className = "dy-live-purification";
+      container.tabIndex = 0;
+      container.innerHTML = `<span>\u76F4\u64AD\u51C0\u5316</span><div class="dy-live-purification-panel"><strong>\u76F4\u64AD\u51C0\u5316</strong>${PURIFICATION_OPTIONS.map((option) => `<label>${option.label}<input type="checkbox" role="switch" data-key="${option.key}" aria-label="${option.label}"></label>`).join("")}<p>\u8FD9\u91CC\u53EA\u5F71\u54CD\u6BCF\u6B21\u8FDB\u5165\u76F4\u64AD\u95F4\u65F6\u7684\u9ED8\u8BA4\u503C\uFF0C\u4E0D\u5F71\u54CD\u540E\u7EED\u6B63\u5E38\u5F00\u5173\u76F8\u5173\u9009\u9879\u3002</p></div>`;
+      PURIFICATION_OPTIONS.forEach((option) => {
+        const input = container.querySelector(`[data-key="${option.key}"]`);
+        input.checked = option.inverted ? !this.purificationDefaults[option.key] : this.purificationDefaults[option.key];
+        input.addEventListener("change", () => {
+          this.purificationDefaults[option.key] = option.inverted ? !input.checked : input.checked;
+          localStorage.setItem(PURIFICATION_KEY, JSON.stringify(this.purificationDefaults));
+        });
+      });
+      ["pointerdown", "mousedown", "mouseup", "click", "keydown"].forEach((eventName) => {
+        container.addEventListener(eventName, (event) => event.stopPropagation());
+      });
+      return container;
+    }
+    applyPurificationDefaults() {
       var _a;
-      for (const selector of QUALITY_TEXT_SELECTORS) {
-        const node = element.querySelector(selector);
-        if ((_a = node == null ? void 0 : node.textContent) == null ? void 0 : _a.trim()) {
-          return node.textContent;
+      const playerRoot = this.getLivePlayerRoot();
+      if (!playerRoot)
+        return;
+      if (this.purificationMenu && !this.purificationMenu.element.isConnected) {
+        this.closePurificationMenu();
+      }
+      if ((_a = this.purificationMenu) == null ? void 0 : _a.closing) {
+        this.closePurificationMenu();
+        return;
+      }
+      const group = PURIFICATION_GROUPS.find((item) => item.keys.some((key) => !this.appliedDefaults.has(key)));
+      if (!group)
+        return;
+      const trigger = playerRoot.querySelector(group.selector);
+      if (!trigger)
+        return;
+      if (!this.purificationMenu) {
+        const element = trigger.parentElement;
+        element.setAttribute("data-dy-live-defaults-loading", "");
+        this.purificationMenu = { element, trigger, openedAt: 0, closing: false };
+      }
+      const menu = this.purificationMenu;
+      if (!trigger.nextElementSibling && Date.now() - menu.openedAt >= MENU_RETRY_INTERVAL_MS) {
+        menu.openedAt = Date.now();
+        trigger.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+        menu.element.dispatchEvent(new MouseEvent("mouseenter"));
+      }
+      for (const key of group.keys) {
+        if (this.appliedDefaults.has(key))
+          continue;
+        const option = PURIFICATION_OPTIONS.find((item) => item.key === key);
+        const toggle = this.getPurificationToggle(menu.element, option);
+        if (!toggle)
+          continue;
+        const desired = option.key === "giftEffects" ? !this.purificationDefaults[option.key] : this.purificationDefaults[option.key];
+        if (this.isPurificationToggleEnabled(toggle) !== desired) {
+          toggle.click();
+        }
+        const updatedToggle = this.getPurificationToggle(menu.element, option);
+        if (updatedToggle && this.isPurificationToggleEnabled(updatedToggle) === desired) {
+          this.appliedDefaults.add(option.key);
         }
       }
-      return element.textContent || "";
+      if (group.keys.every((key) => this.appliedDefaults.has(key))) {
+        this.closePurificationMenu();
+      }
+    }
+    getPurificationToggle(container, option) {
+      if (option.key === "danmaku") {
+        return container.querySelector('[data-e2e="danmaku-switch"] > div');
+      }
+      if (option.key === "giftEffects") {
+        return container.querySelector('[data-e2e="effect-switch"] > div');
+      }
+      const label = Array.from(container.querySelectorAll("span")).find((node) => node.textContent === option.nativeLabel);
+      return label == null ? void 0 : label.nextElementSibling.firstElementChild;
+    }
+    isPurificationToggleEnabled(toggle) {
+      const knobStyle = getComputedStyle(toggle.firstElementChild);
+      return new DOMMatrixReadOnly(knobStyle.transform).m41 > 0;
+    }
+    closePurificationMenu() {
+      if (!this.purificationMenu)
+        return;
+      const menu = this.purificationMenu;
+      const { element, trigger } = menu;
+      menu.closing = true;
+      const panel = trigger.nextElementSibling;
+      if (panel) {
+        panel.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+        panel.dispatchEvent(new MouseEvent("mouseleave"));
+      }
+      trigger.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      element.dispatchEvent(new MouseEvent("mouseleave"));
+      if (!element.isConnected || !trigger.nextElementSibling) {
+        element.removeAttribute("data-dy-live-defaults-loading");
+        this.purificationMenu = null;
+      }
     }
     queryWithinPlayer(playerRoot, selector) {
       return (playerRoot || document).querySelector(selector);
