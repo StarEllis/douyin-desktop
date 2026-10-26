@@ -18,6 +18,7 @@ const { buildMenu } = require('./menu');
 const { createWindow, getMainWindow } = require('./window');
 const { titleFor } = require('./title-state');
 const { userscriptStore } = require('../storage/userscript-store');
+const { applyMediaCacheSwitches } = require('../platform/media-cache');
 const {
   ANTI_CRAWL_COOKIE_REMOVAL,
   isAntiCrawlCookieRemovalOn,
@@ -152,6 +153,11 @@ function registerAppEvents(ownsProfile) {
 /** Command line switches that must be set before Chromium reads them. */
 function applyCommandLineSwitches() {
   app.setName(APP_NAME);
+  // Session UA alone does not cover Chromium-created popup webContents. Those
+  // otherwise expose the default Chinese product/Electron UA to the page, which
+  // then sends browser_name=Electron in signed audience requests. Set the app
+  // fallback before creating any window so navigator and requests agree.
+  app.userAgentFallback = browserUserAgent();
   app.commandLine.appendSwitch('lang', 'zh-CN');
 
   // Chromium throttles timers and requestAnimationFrame for windows it considers occluded
@@ -162,6 +168,7 @@ function applyCommandLineSwitches() {
   app.commandLine.appendSwitch('disable-background-timer-throttling');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  applyMediaCacheSwitches(app.commandLine);
 }
 
 /** Start the app. Safe to call once, at the end of app/main.js. */
