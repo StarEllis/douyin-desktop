@@ -5,12 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../assets/douyin-experience-enhancer.user.js'), 'utf8');
-const start = source.indexOf('var ConfigManager = class');
+// Since 6.3 ConfigManager also reads AI_PRESETS, so start at the module that defines it.
+const start = source.indexOf('// src/ai/AIProviders.js');
 const end = source.indexOf('// src/core/selectors.js', start);
 function fixture(initial = {}) {
   const values = new Map(Object.entries(initial));
   const localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)) };
-  const ConfigManager = vm.runInNewContext(source.slice(start, end) + '\nConfigManager', { localStorage });
+  // Since 6.3 the class reads through `settingsStorage`, which falls back to
+  // `localStorage` when no script data folder is active - the default.
+  const ConfigManager = vm.runInNewContext(source.slice(start, end) + '\nConfigManager', { localStorage, settingsStorage: localStorage });
   return { ConfigManager, values };
 }
 test('a toolbar choice survives a fresh enhancer instance', () => {

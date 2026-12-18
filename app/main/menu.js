@@ -207,7 +207,7 @@ function buildMenu() {
       label: '体验增强',
       submenu: [
         {
-          label: '启用网页抖音体验增强（5.7）',
+          label: '启用网页抖音体验增强（6.3）',
           type: 'checkbox',
           checked: readSettings().experienceEnhancerEnabled === true,
           click: (item) => {

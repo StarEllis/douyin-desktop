@@ -67,7 +67,7 @@ function injectExperienceEnhancer({ isTopFrame, hostname }) {
   const run = () => {
     try {
       evaluateBundled(EXPERIENCE_ENHANCER);
-      console.info('[抖音] 网页抖音体验增强 5.7 已加载');
+      console.info('[抖音] 网页抖音体验增强 6.3 已加载');
     } catch (error) {
       console.error('[抖音] 网页抖音体验增强加载失败', error);
     }

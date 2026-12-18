@@ -5,10 +5,14 @@
 // @match *://*.douyin.com/*
 // @match *://*.iesdouyin.com/*
 // @exclude *://lf-zt.douyin.com*
-// @grant none
-// @version 5.7
-// @changelog 内容屏蔽的“平台提示”分组新增“作品含 AI 生成内容”独立选项，默认关闭，与疑似 AI 提示分别控制，沿用内容屏蔽总开关和按 R 设置；
-// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、数据统计面板（数量/时长/热力图）
+// @grant GM_xmlhttpRequest
+// @grant unsafeWindow
+// @connect 127.0.0.1
+// @connect localhost
+// @connect open.bigmodel.cn
+// @version 6.3
+// @changelog AI 喜好支持添加、编辑和切换多个提供商，新增 BASALT 预设、自定义 OpenAI 兼容视觉模型和连接测试。升级自动保留原有 Ollama、智谱配置及当前选择。使用本地服务时请允许油猴访问本机。
+// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持 OpenAI 兼容视觉模型）、极速模式、每日统计及本地目录同步
 // @author Frequenk
 // @license GPL-3.0 License
 // @run-at document-start
@@ -17,6 +21,717 @@
 // ==/UserScript==
 
 (() => {
+  // src/core/DirectoryDataStore.js
+  var DirectoryDataStore = class {
+    constructor({ dbName, folder, filename, features, readBrowser, decode, hasData, onLoad, controlTheme, preferDirectory }) {
+      Object.assign(this, { dbName, folder, filename, features, readBrowser, decode, hasData, onLoad, controlTheme, preferDirectory });
+      this.supported = typeof window.showDirectoryPicker === "function";
+      this.timestampKey = `${dbName}-updated-at`;
+      this.status = this.supported ? "\u6D4F\u89C8\u5668\u7F13\u5B58" : "\u4EC5\u652F\u6301\u6D4F\u89C8\u5668\u7F13\u5B58";
+      this.listeners = /* @__PURE__ */ new Set();
+      this.queue = Promise.resolve();
+    }
+    showStatus(text, detail = text) {
+      this.status = text;
+      this.detail = detail;
+      for (const render of this.listeners)
+        render();
+    }
+    markBrowserChanged() {
+      localStorage.setItem(this.timestampKey, (/* @__PURE__ */ new Date()).toISOString());
+    }
+    async catalog(value) {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(this.dbName, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("settings");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        return await new Promise((resolve, reject) => {
+          const transaction = db.transaction("settings", value ? "readwrite" : "readonly");
+          const store = transaction.objectStore("settings");
+          const request = value ? store.put(value, "directory") : store.get("directory");
+          transaction.oncomplete = () => resolve(request.result);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    }
+    async fingerprint(data) {
+      const bytes = new TextEncoder().encode(this.serialize(data));
+      const hash = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    serialize(data) {
+      return JSON.stringify(data, (key, value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          return value;
+        return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+      });
+    }
+    async browserSnapshot() {
+      return {
+        data: await this.readBrowser(),
+        updatedAt: localStorage.getItem(this.timestampKey)
+      };
+    }
+    async restore() {
+      var _a;
+      if (!this.supported)
+        return;
+      try {
+        const saved = await this.catalog();
+        if (!saved)
+          return;
+        const root = (_a = saved.root) != null ? _a : saved;
+        if (await root.queryPermission({ mode: "readwrite" }) !== "granted") {
+          this.directoryToAuthorize = root;
+          this.showStatus("\u9700\u91CD\u65B0\u6388\u6743", `\u4E0A\u6B21\u9009\u62E9\uFF1A${root.name}`);
+          return;
+        }
+        await this.connect(root, saved, false);
+      } catch (error) {
+        this.showStatus("\u65E0\u6CD5\u6062\u590D\u76EE\u5F55", error.message);
+      }
+    }
+    async select() {
+      const root = await window.showDirectoryPicker({ mode: "readwrite" });
+      await this.connectFromButton(root);
+    }
+    async reauthorize() {
+      const root = this.directoryToAuthorize;
+      if (!root)
+        return;
+      const permission = await root.requestPermission({ mode: "readwrite" });
+      if (permission !== "granted") {
+        this.showStatus("\u9700\u91CD\u65B0\u6388\u6743", `\u4E0A\u6B21\u9009\u62E9\uFF1A${root.name}`);
+        return;
+      }
+      await this.connectFromButton(root, true);
+    }
+    async connectFromButton(root, reuseBaseline = false) {
+      var _a;
+      await ((_a = this.beforeConnect) == null ? void 0 : _a.call(this));
+      const connection = this.queue.then(async () => {
+        const saved = await this.catalog();
+        await this.connect(root, saved, true, reuseBaseline);
+      });
+      this.queue = connection.catch(() => {
+      });
+      await connection;
+    }
+    async connect(root, saved, interactive, reuseBaseline = !interactive) {
+      var _a, _b, _c;
+      const sameRoot = (saved == null ? void 0 : saved.root) && await root.isSameEntry(saved.root);
+      const sameActive = this.active && await root.isSameEntry(this.active.root);
+      const folder = await root.getDirectoryHandle(this.folder, { create: true });
+      let { file, raw } = await this.openFile(folder);
+      const disk = raw ? this.decodeSnapshot(raw) : null;
+      let browser = await this.browserSnapshot();
+      let baseline = await this.fingerprint(browser.data);
+      const working = sameActive ? this.active : browser;
+      let selected = disk != null ? disk : working;
+      if (disk && (!this.preferDirectory || sameActive && this.active.paused) && this.serialize(disk.data) !== this.serialize(working.data)) {
+        const hasBrowserData = working.updatedAt || this.hasData(working.data);
+        const accepted = reuseBaseline && sameRoot && saved.baseline === baseline;
+        if (hasBrowserData && !accepted) {
+          const choice = await this.choose(working.updatedAt, disk.updatedAt);
+          if (choice === "cancel")
+            return;
+          if (choice === "browser") {
+            browser = await this.browserSnapshot();
+            baseline = await this.fingerprint(browser.data);
+            selected = sameActive ? this.active : browser;
+          }
+        }
+      }
+      if (!disk || selected !== disk) {
+        if (!disk)
+          await ((_a = this.initializeDirectory) == null ? void 0 : _a.call(this, folder));
+        selected = { data: selected.data, updatedAt: (_b = selected.updatedAt) != null ? _b : (/* @__PURE__ */ new Date()).toISOString() };
+        raw = await this.write(file, selected, raw);
+      }
+      await this.catalog({ root, baseline });
+      this.active = { ...selected, root, folder, file, raw };
+      this.directoryToAuthorize = null;
+      this.showStatus(root.name, `${root.name} / ${this.folder} / ${this.filename}`);
+      (_c = this.onLoad) == null ? void 0 : _c.call(this, selected.data, interactive);
+    }
+    async openFile(folder) {
+      try {
+        const file = await folder.getFileHandle(this.filename);
+        return { file, raw: await (await file.getFile()).text() };
+      } catch (error) {
+        if (error.name !== "NotFoundError")
+          throw error;
+        const file = await folder.getFileHandle(this.filename, { create: true });
+        return { file, raw: await (await file.getFile()).text() };
+      }
+    }
+    decodeSnapshot(raw) {
+      const value = JSON.parse(raw);
+      if ((value == null ? void 0 : value.version) === 1 && "data" in value) {
+        if (value.updatedAt !== null && Number.isNaN(Date.parse(value.updatedAt))) {
+          throw new Error("\u6570\u636E\u66F4\u65B0\u65F6\u95F4\u65E0\u6548");
+        }
+        return { data: this.decode(value.data), updatedAt: value.updatedAt };
+      }
+      return { data: this.decode(value), updatedAt: null };
+    }
+    async write(file, snapshot, expected) {
+      const stream = await file.createWritable({ mode: "exclusive" });
+      try {
+        if (await (await file.getFile()).text() !== expected) {
+          throw new DOMException("\u76EE\u5F55\u6570\u636E\u5DF2\u66F4\u65B0", "InvalidModificationError");
+        }
+        const raw = JSON.stringify({ version: 1, updatedAt: snapshot.updatedAt, data: snapshot.data }, null, 2);
+        await stream.write(raw);
+        await stream.close();
+        return raw;
+      } catch (error) {
+        await stream.abort().catch(() => {
+        });
+        throw error;
+      }
+    }
+    changed() {
+      const active = this.active;
+      active.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      if (active.paused || active.pending)
+        return;
+      active.pending = true;
+      this.queue = this.queue.then(async () => {
+        var _a, _b;
+        active.pending = false;
+        if (this.active !== active || active.paused)
+          return;
+        try {
+          active.raw = await this.write(active.file, active, active.raw);
+          this.showStatus(active.root.name);
+        } catch (error) {
+          if (error.name !== "InvalidModificationError")
+            throw error;
+          active.paused = true;
+          const raw = await (await active.file.getFile()).text();
+          const disk = this.decodeSnapshot(raw);
+          const choice = await this.choose(active.updatedAt, disk.updatedAt);
+          if (choice === "browser") {
+            const savingTime = active.updatedAt;
+            active.raw = await this.write(active.file, active, raw);
+            active.paused = false;
+            this.showStatus(active.root.name);
+            if (active.updatedAt !== savingTime)
+              this.changed();
+          } else if (choice === "directory") {
+            await ((_a = this.beforeConnect) == null ? void 0 : _a.call(this));
+            this.active = { ...active, ...disk, raw, paused: false, pending: false };
+            this.showStatus(active.root.name);
+            (_b = this.onLoad) == null ? void 0 : _b.call(this, disk.data, true);
+          } else {
+            this.showStatus("\u540C\u6B65\u5DF2\u6682\u505C", "\u91CD\u65B0\u9009\u62E9\u76EE\u5F55\u53EF\u7EE7\u7EED\u5904\u7406\u51B2\u7A81");
+          }
+        }
+      }).catch((error) => this.showStatus("\u4FDD\u5B58\u5931\u8D25", error.message));
+    }
+    async choose(browserTime, fileTime) {
+      if (!document.body) {
+        await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      }
+      const format = (value) => value ? new Date(value).toLocaleString() : "\u6682\u65E0\u8BB0\u5F55";
+      const host = document.createElement("div");
+      const shadow = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = `
+            dialog { position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+                width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+                overflow: auto; padding: 22px; border: 1px solid #806737; border-radius: 16px;
+                background: #252322; color: #f8f5ef; box-shadow: 0 18px 60px #0009;
+                font: 14px/1.5 system-ui, sans-serif; text-align: start; }
+            dialog::backdrop { background: rgba(0,0,0,.62); }
+            header { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
+            .warning { display: grid; place-items: center; width: 30px; height: 30px; flex: none;
+                border-radius: 50%; color: #2d220c; background: #ffcf5a; font-weight: 800; }
+            .description { margin: 9px 0 14px; color: #d6cfc3; }
+            dl { display: grid; gap: 8px; margin: 0 0 16px; }
+            dl div { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap;
+                padding: 8px 10px; border: 1px solid #49443c; border-radius: 8px; }
+            dt { color: #d6cfc3; }
+            dd { margin: 0; font-variant-numeric: tabular-nums; }
+            form { display: flex; gap: 8px; flex-wrap: wrap; }
+            button { flex: 1 0 auto; border: 1px solid #806737; border-radius: 8px; padding: 7px 10px;
+                background: #413621; color: #fff4da; font: inherit; cursor: pointer; }
+            button:hover { background: #564627; }
+            button[value="cancel"] { flex: 0 0 auto; background: transparent; border-color: #665e51; color: #e2dbd0; }
+            button:focus-visible { outline: 2px solid #ffcf5a; outline-offset: 2px; }
+        `;
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "\u6570\u636E\u540C\u6B65\u51B2\u7A81");
+      const heading = document.createElement("header");
+      const icon = document.createElement("span");
+      icon.className = "warning";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = "!";
+      heading.append(icon, "\u6570\u636E\u540C\u6B65\u51B2\u7A81");
+      const description = document.createElement("p");
+      description.className = "description";
+      description.textContent = "\u4E24\u4EFD\u6570\u636E\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u9009\u62E9\u8981\u4FDD\u7559\u7684\u4E00\u4EFD\u3002";
+      const info = document.createElement("dl");
+      for (const [label, time] of [["\u6D4F\u89C8\u5668\u7F13\u5B58\u6700\u8FD1\u66F4\u65B0", browserTime], ["\u76EE\u5F55\u6570\u636E\u6700\u8FD1\u66F4\u65B0", fileTime]]) {
+        const row = document.createElement("div");
+        const term = document.createElement("dt");
+        const value = document.createElement("dd");
+        term.textContent = label;
+        value.textContent = format(time);
+        row.append(term, value);
+        info.append(row);
+      }
+      const form = document.createElement("form");
+      form.method = "dialog";
+      for (const [value, text] of [["browser", "\u4FDD\u7559\u6D4F\u89C8\u5668\u7F13\u5B58"], ["directory", "\u4FDD\u7559\u76EE\u5F55\u6570\u636E"], ["cancel", "\u53D6\u6D88"]]) {
+        const button = document.createElement("button");
+        button.type = "submit";
+        button.value = value;
+        button.textContent = text;
+        button.autofocus = value === "cancel";
+        form.append(button);
+      }
+      dialog.append(heading, description, info, form);
+      shadow.append(style, dialog);
+      document.body.append(host);
+      return new Promise((resolve) => {
+        dialog.addEventListener("close", () => {
+          resolve(dialog.returnValue || "cancel");
+          host.remove();
+        }, { once: true });
+        dialog.showModal();
+      });
+    }
+    createControls() {
+      var _a;
+      const {
+        background = "#23272e",
+        border = "#363c46",
+        titleColor = "#f4f4f4",
+        mutedColor = "#b9c1cb",
+        buttonBackground = "#363c46",
+        buttonBorder = "transparent",
+        helpBorder = "#596472",
+        radius = "10px"
+      } = (_a = this.controlTheme) != null ? _a : {};
+      const section = document.createElement("section");
+      section.style.cssText = `min-width:0;background:${background};color:${titleColor};border:1px solid ${border};border-radius:${radius};padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.7;`;
+      const heading = document.createElement("div");
+      heading.style.cssText = "display:flex;align-items:center;gap:6px;margin-bottom:8px";
+      const title = document.createElement("strong");
+      title.textContent = "\u6570\u636E\u7F13\u5B58\u76EE\u5F55";
+      const help = document.createElement("button");
+      help.type = "button";
+      help.textContent = "?";
+      help.setAttribute("aria-label", "\u67E5\u770B\u6570\u636E\u7F13\u5B58\u76EE\u5F55\u8BF4\u660E");
+      help.setAttribute("aria-haspopup", "dialog");
+      help.style.cssText = `width:18px;height:18px;border:1px solid ${helpBorder};border-radius:50%;color:${mutedColor};background:transparent;cursor:pointer;padding:0;font:inherit;line-height:16px`;
+      help.addEventListener("click", () => this.showDirectoryHelp());
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap";
+      const select = document.createElement("button");
+      select.type = "button";
+      select.textContent = "\u9009\u62E9\u76EE\u5F55";
+      select.disabled = !this.supported;
+      select.style.cssText = `flex:none;padding:4px 10px;border:1px solid ${buttonBorder};border-radius:6px;color:inherit;background:${buttonBackground};cursor:pointer;font:inherit`;
+      const reconnect = document.createElement("button");
+      reconnect.type = "button";
+      reconnect.textContent = "\u91CD\u65B0\u6388\u6743";
+      reconnect.style.cssText = select.style.cssText;
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      status.style.cssText = `min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${mutedColor}`;
+      const render = () => {
+        var _a2;
+        if (!section.isConnected && section.dataset.mounted)
+          this.listeners.delete(render);
+        status.textContent = this.status;
+        status.title = (_a2 = this.detail) != null ? _a2 : this.status;
+        reconnect.hidden = !this.directoryToAuthorize;
+      };
+      this.listeners.add(render);
+      render();
+      queueMicrotask(() => {
+        section.dataset.mounted = "true";
+      });
+      for (const [button, action] of [[select, () => this.select()], [reconnect, () => this.reauthorize()]]) {
+        button.addEventListener("click", async () => {
+          select.disabled = true;
+          reconnect.disabled = true;
+          try {
+            await action();
+          } catch (error) {
+            if (error.name !== "AbortError")
+              this.showStatus("\u76EE\u5F55\u64CD\u4F5C\u5931\u8D25", error.message);
+          } finally {
+            select.disabled = !this.supported;
+            reconnect.disabled = false;
+          }
+        });
+      }
+      heading.append(title, help);
+      actions.append(reconnect, select, status);
+      section.append(heading, actions);
+      return section;
+    }
+    showDirectoryHelp() {
+      var _a, _b;
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "\u6570\u636E\u7F13\u5B58\u76EE\u5F55\u8BF4\u660E");
+      const background = (_b = (_a = this.controlTheme) == null ? void 0 : _a.helpBackground) != null ? _b : "#23272e";
+      dialog.style.cssText = `box-sizing:border-box;width:min(400px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;padding:16px;border:1px solid rgba(255,255,255,.18);border-radius:12px;background:${background};color:#f4f4f4;box-shadow:0 12px 36px #0007;font:13px/1.6 system-ui;`;
+      const header = document.createElement("div");
+      header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px";
+      const title = document.createElement("strong");
+      title.style.fontSize = "15px";
+      title.textContent = "\u6570\u636E\u7F13\u5B58\u76EE\u5F55";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.textContent = "\u5173\u95ED";
+      close.style.cssText = "border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(255,255,255,.08);color:inherit;padding:3px 9px;cursor:pointer;font:inherit";
+      close.addEventListener("click", () => dialog.close());
+      header.append(title, close);
+      dialog.append(header);
+      const sections = [
+        ["\u6D4F\u89C8\u5668\u5982\u4F55\u8BFB\u5199", `\u811A\u672C\u901A\u8FC7\u6D4F\u89C8\u5668\u7684 File System Access API \u8BF7\u6C42\u76EE\u5F55\u8BFB\u5199\u6743\u9650\u3002\u9009\u4E2D\u76EE\u5F55\u540E\uFF0C\u4F1A\u5728\u91CC\u9762\u521B\u5EFA\u300C${this.folder}\u300D\u5B50\u6587\u4EF6\u5939\u5E76\u4FDD\u5B58\u6570\u636E\u3002\u672A\u9009\u76EE\u5F55\u65F6\u4F7F\u7528\u6D4F\u89C8\u5668\u7F13\u5B58\uFF0C\u6362\u6D4F\u89C8\u5668\u6216\u7528\u65E0\u75D5\u7A97\u53E3\u65F6\u53EF\u91CD\u65B0\u9009\u62E9\u76EE\u5F55\u3002`],
+        ["\u4FDD\u5B58\u8303\u56F4", this.features],
+        ["\u63A8\u8350\u5B9E\u8DF5", "\u63A8\u8350\u4F7F\u7528 OneDrive \u7B49\u4E91\u540C\u6B65\u672C\u5730\u6587\u4EF6\u5939\uFF0C\u5373\u53EF\u5B9E\u73B0\u914D\u7F6E\u5728\u591A\u8BBE\u5907\u7684\u81EA\u52A8\u4E91\u540C\u6B65"]
+      ];
+      for (const [heading, text] of sections) {
+        const section = document.createElement("section");
+        section.style.cssText = "margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1)";
+        const label = document.createElement("strong");
+        label.textContent = heading;
+        const description = document.createElement("p");
+        description.style.cssText = "margin:4px 0 0;color:rgba(255,255,255,.74);font:inherit";
+        description.textContent = text;
+        section.append(label, description);
+        dialog.append(section);
+      }
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+  };
+
+  // src/stats/StatsStore.js
+  var STAT_FIELDS = [
+    "videoCount",
+    "watchTimeSec",
+    "skipLiveCount",
+    "skipAdCount",
+    "blockKeywordCount",
+    "aiLikeCount",
+    "speedSkipCount"
+  ];
+  var SESSION_FOLDER = "\u6BCF\u65E5\u7EDF\u8BA1";
+  var SESSION_FILENAME = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/;
+  var SESSION_HANDOFF_KEY = "douyin-enhancer-stats-session-handoff";
+  var StatsStore = class {
+    constructor(options = {}) {
+      this.dbName = options.dbName || "douyin-enhancer-stats";
+      this.storeName = options.storeName || "dailyStats";
+      this.version = options.version || 1;
+      this.directory = options.directory;
+      this.db = null;
+      this.sessionRecords = /* @__PURE__ */ new Map();
+      this.trackingBaselines = /* @__PURE__ */ new Map();
+    }
+    async open() {
+      var _a;
+      if ((_a = this.directory) == null ? void 0 : _a.active) {
+        await this.resumeInitialSession();
+        return;
+      }
+      if (this.db)
+        return this.db;
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open(this.dbName, this.version);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(this.storeName)) {
+            db.createObjectStore(this.storeName, { keyPath: "date" });
+          }
+        };
+        request.onsuccess = () => {
+          this.db = request.result;
+          resolve(this.db);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    }
+    async get(date) {
+      var _a, _b;
+      if ((_a = this.directory) == null ? void 0 : _a.active) {
+        return (_b = (await this.getAll()).find((item) => item.date === date)) != null ? _b : null;
+      }
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, "readonly");
+        const store = tx.objectStore(this.storeName);
+        const request = store.get(date);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    async getForTracking(date) {
+      var _a;
+      const record = await this.get(date);
+      if ((_a = this.directory) == null ? void 0 : _a.active) {
+        const own = this.sessionRecords.get(date);
+        this.trackingBaselines.set(date, Object.fromEntries(
+          STAT_FIELDS.map((field) => {
+            var _a2, _b;
+            return [field, ((_a2 = record == null ? void 0 : record[field]) != null ? _a2 : 0) - ((_b = own == null ? void 0 : own[field]) != null ? _b : 0)];
+          })
+        ));
+      }
+      return record;
+    }
+    async put(record) {
+      var _a;
+      if ((_a = this.directory) == null ? void 0 : _a.active) {
+        await this.putSessionRecord(record);
+        return record;
+      }
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, "readwrite");
+        const store = tx.objectStore(this.storeName);
+        store.put(record);
+        tx.oncomplete = () => {
+          var _a2;
+          (_a2 = this.directory) == null ? void 0 : _a2.markBrowserChanged();
+          resolve(record);
+        };
+        tx.onabort = () => reject(tx.error);
+      });
+    }
+    async getAll() {
+      var _a;
+      if ((_a = this.directory) == null ? void 0 : _a.active)
+        return this.readDirectoryStats();
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, "readonly");
+        const store = tx.objectStore(this.storeName);
+        const request = store.getAll();
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    async initializeDirectory(root) {
+      const folder = await root.getDirectoryHandle(SESSION_FOLDER, { create: true });
+      for await (const handle of folder.values()) {
+        if (handle.kind === "file" && SESSION_FILENAME.test(handle.name) && (await handle.getFile()).size) {
+          return;
+        }
+      }
+      const records = await this.getAll();
+      if (!records.length)
+        return;
+      const id = crypto.randomUUID();
+      const file = await folder.getFileHandle(`${id}.json`, { create: true });
+      await this.writeSession(file, id, records);
+      sessionStorage.setItem(SESSION_HANDOFF_KEY, id);
+    }
+    async resumeInitialSession() {
+      const id = sessionStorage.getItem(SESSION_HANDOFF_KEY);
+      if (!id)
+        return;
+      const folder = await this.directory.active.folder.getDirectoryHandle(SESSION_FOLDER);
+      const file = await folder.getFileHandle(`${id}.json`);
+      const records = await this.readSession(file);
+      this.sessionFile = file;
+      this.sessionId = id;
+      this.sessionRecords = new Map(records.map((record) => [record.date, record]));
+      sessionStorage.removeItem(SESSION_HANDOFF_KEY);
+    }
+    async putSessionRecord(record) {
+      var _a;
+      const baseline = this.trackingBaselines.get(record.date);
+      const delta = { date: record.date };
+      for (const field of STAT_FIELDS) {
+        delta[field] = ((_a = record[field]) != null ? _a : 0) - baseline[field];
+      }
+      const records = new Map(this.sessionRecords);
+      records.set(record.date, delta);
+      if (!this.sessionFile) {
+        const folder = await this.directory.active.folder.getDirectoryHandle(SESSION_FOLDER, { create: true });
+        this.sessionId = crypto.randomUUID();
+        this.sessionFile = await folder.getFileHandle(`${this.sessionId}.json`, { create: true });
+      }
+      await this.writeSession(this.sessionFile, this.sessionId, Array.from(records.values()));
+      this.sessionRecords = records;
+    }
+    async writeSession(file, id, records) {
+      const stream = await file.createWritable({ mode: "exclusive" });
+      try {
+        await stream.write(JSON.stringify({ version: 1, id, records }));
+        await stream.close();
+      } catch (error) {
+        await stream.abort().catch(() => {
+        });
+        throw error;
+      }
+    }
+    async readSession(handle) {
+      const raw = await (await handle.getFile()).text();
+      if (!raw)
+        return [];
+      const session = JSON.parse(raw);
+      if (session.version !== 1 || `${session.id}.json` !== handle.name || !Array.isArray(session.records)) {
+        throw new Error(`\u7EDF\u8BA1\u4F1A\u8BDD\u6587\u4EF6\u683C\u5F0F\u65E0\u6548\uFF1A${handle.name}`);
+      }
+      return session.records;
+    }
+    async readDirectoryStats() {
+      const active = this.directory.active;
+      const totals = /* @__PURE__ */ new Map();
+      const add = (record) => {
+        var _a, _b, _c;
+        const total = (_a = totals.get(record.date)) != null ? _a : { date: record.date };
+        for (const field of STAT_FIELDS) {
+          total[field] = ((_b = total[field]) != null ? _b : 0) + ((_c = record[field]) != null ? _c : 0);
+        }
+        totals.set(record.date, total);
+      };
+      let folder;
+      try {
+        folder = await active.folder.getDirectoryHandle(SESSION_FOLDER);
+      } catch (error) {
+        if (error.name !== "NotFoundError")
+          throw error;
+      }
+      if (folder) {
+        const handles = [];
+        for await (const handle of folder.values()) {
+          if (handle.kind === "file" && SESSION_FILENAME.test(handle.name))
+            handles.push(handle);
+        }
+        for (let index = 0; index < handles.length; index += 32) {
+          const batch = handles.slice(index, index + 32);
+          const sessions = await Promise.all(batch.map((handle) => this.readSession(handle)));
+          sessions.forEach((records) => records.forEach(add));
+        }
+      }
+      return Array.from(totals.values()).sort((a, b) => a.date.localeCompare(b.date));
+    }
+    async getRange(startDate, endDate) {
+      var _a;
+      if ((_a = this.directory) == null ? void 0 : _a.active) {
+        return (await this.getAll()).filter((item) => item.date >= startDate && item.date <= endDate);
+      }
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, "readonly");
+        const store = tx.objectStore(this.storeName);
+        const range = IDBKeyRange.bound(startDate, endDate);
+        const request = store.getAll(range);
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => reject(request.error);
+      });
+    }
+  };
+
+  // src/core/ScriptData.js
+  var LIVE_DEFAULTS_KEY = "douyin-enhancer-live-defaults";
+  var settingsKeys = /* @__PURE__ */ new Set([
+    "douyin_ai_content",
+    "douyin_ai_model",
+    "douyin_ai_provider",
+    "douyin_ai_providers",
+    "douyin_auto_clean_screen_enabled",
+    "douyin_auto_like_enabled",
+    "douyin_block_ai_contained_enabled",
+    "douyin_block_ai_declared_enabled",
+    "douyin_block_ai_generated_enabled",
+    "douyin_block_desc_enabled",
+    "douyin_block_fictional_enabled",
+    "douyin_block_name_enabled",
+    "douyin_block_personal_opinion_enabled",
+    "douyin_block_shopping_enabled",
+    "douyin_block_tags_enabled",
+    "douyin_blocked_keyword_scopes",
+    "douyin_blocked_keywords",
+    "douyin_default_toggle_states",
+    "douyin_press_r_enabled",
+    "douyin_speed_mode_max_seconds",
+    "douyin_speed_mode_min_seconds",
+    "douyin_speed_mode_seconds",
+    "douyin_speed_mode_type",
+    "douyin_target_resolution",
+    "douyin_zhipu_api_key",
+    "douyin_zhipu_model",
+    LIVE_DEFAULTS_KEY
+  ]);
+  var browserStats = new StatsStore();
+  function normalizeSettings(settings) {
+    if (!settings || Array.isArray(settings) || typeof settings !== "object" || Object.entries(settings).some(([key, value]) => !settingsKeys.has(key) || typeof value !== "string")) {
+      throw new Error("\u811A\u672C\u6570\u636E\u6587\u4EF6\u683C\u5F0F\u65E0\u6548");
+    }
+    return settings;
+  }
+  var scriptData = new DirectoryDataStore({
+    dbName: "douyin-enhancer-directory",
+    folder: "\u7F51\u9875\u6296\u97F3\u4F53\u9A8C\u589E\u5F3A",
+    filename: "\u811A\u672C\u8BBE\u7F6E.json",
+    preferDirectory: true,
+    features: "\u9ED8\u8BA4\u6309\u94AE\u4E0E\u81EA\u52A8\u884C\u4E3A\u3001\u5185\u5BB9\u5C4F\u853D\u3001AI \u559C\u597D\u3001\u5206\u8FA8\u7387\u7B5B\u9009\u3001\u6781\u901F\u6A21\u5F0F\u3001\u76F4\u64AD\u51C0\u5316\u548C\u6BCF\u65E5\u7EDF\u8BA1",
+    controlTheme: {
+      background: "rgba(255,255,255,0.05)",
+      border: "rgba(255,255,255,0.10)",
+      titleColor: "rgba(255,255,255,0.92)",
+      mutedColor: "rgba(255,255,255,0.62)",
+      buttonBackground: "rgba(255,255,255,0.08)",
+      buttonBorder: "rgba(255,255,255,0.20)",
+      helpBorder: "rgba(255,255,255,0.24)",
+      helpBackground: "#171717",
+      radius: "8px"
+    },
+    decode: normalizeSettings,
+    hasData: (settings) => Object.keys(settings).length,
+    readBrowser() {
+      const settings = {};
+      for (const key of settingsKeys) {
+        const value = localStorage.getItem(key);
+        if (value !== null)
+          settings[key] = value;
+      }
+      return settings;
+    },
+    onLoad(data, interactive) {
+      if (interactive)
+        window.location.reload();
+    }
+  });
+  scriptData.initializeDirectory = (folder) => browserStats.initializeDirectory(folder);
+  var settingsStorage = {
+    getItem(key) {
+      var _a;
+      if (scriptData.active)
+        return (_a = scriptData.active.data[key]) != null ? _a : null;
+      return localStorage.getItem(key);
+    },
+    setItem(key, value) {
+      if (this.getItem(key) === value)
+        return;
+      if (scriptData.active) {
+        scriptData.active.data[key] = value;
+        scriptData.changed();
+      } else {
+        localStorage.setItem(key, value);
+        scriptData.markBrowserChanged();
+      }
+    }
+  };
+
   // src/core/NotificationManager.js
   var NotificationManager = class {
     constructor() {
@@ -75,6 +790,73 @@
     }
   };
 
+  // src/ai/AIProviders.js
+  var AI_PRESETS = {
+    ollama: { name: "Ollama", baseUrl: "http://localhost:11434/v1", model: "qwen3-vl:4b", apiKey: "" },
+    zhipu: { name: "\u667A\u8C31", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6v-flash", apiKey: "" },
+    basalt: { name: "BASALT", baseUrl: "http://127.0.0.1:8081/v1", model: "qwen4-35b-a3b", apiKey: "" }
+  };
+  function validateProvider({ name, baseUrl, model, apiKey }) {
+    if (!name || !model)
+      throw new Error("\u8BF7\u586B\u5199\u540D\u79F0\u548C\u89C6\u89C9\u6A21\u578B");
+    if (!/^https?:\/\//i.test(baseUrl) || !URL.canParse(baseUrl))
+      throw new Error("\u8BF7\u8F93\u5165\u5B8C\u6574\u7684 HTTP \u6216 HTTPS \u5730\u5740");
+    if ([AI_PRESETS.zhipu.baseUrl, AI_PRESETS.basalt.baseUrl].includes(baseUrl) && !apiKey) {
+      throw new Error("\u8BF7\u586B\u5199 API Key");
+    }
+  }
+  function postChat(url, headers, body) {
+    if (!["localhost", "127.0.0.1", "open.bigmodel.cn"].includes(url.hostname)) {
+      return fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(6e4) });
+    }
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: url.href,
+        headers,
+        data: body,
+        anonymous: true,
+        timeout: 6e4,
+        onload: (res) => resolve(new Response(res.responseText, { status: res.status })),
+        onerror: () => reject(new Error(`\u65E0\u6CD5\u8FDE\u63A5 ${url.origin}\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u548C\u6CB9\u7334\u8BBF\u95EE\u6743\u9650`)),
+        ontimeout: () => reject(new Error("AI \u8BF7\u6C42\u8D85\u65F6\uFF0860 \u79D2\uFF09"))
+      });
+    });
+  }
+  async function classifyImage(provider, content, imageUrl) {
+    validateProvider(provider);
+    const { model, baseUrl, apiKey } = provider;
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey)
+      headers.Authorization = `Bearer ${apiKey}`;
+    const response = await postChat(new URL(`${baseUrl}/chat/completions`), headers, JSON.stringify({
+      model,
+      stream: false,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
+          { type: "image_url", image_url: { url: imageUrl } }
+        ]
+      }]
+    }));
+    if (!response.ok) {
+      const rawResponse = await response.text();
+      let error;
+      try {
+        error = JSON.parse(rawResponse).error;
+      } catch {
+      }
+      throw Object.assign(new Error((error == null ? void 0 : error.message) || rawResponse || `HTTP ${response.status}`), {
+        status: response.status,
+        code: error == null ? void 0 : error.code,
+        rawResponse
+      });
+    }
+    const result = await response.json();
+    return result.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  }
+
   // src/core/ConfigManager.js
   var ConfigManager = class {
     constructor() {
@@ -110,6 +892,7 @@
           blockTags: this.loadBlockTagsSetting(),
           blockAIGenerated: this.loadBlockAIGeneratedSetting(),
           blockAIContained: this.loadBlockAIContainedSetting(),
+          blockShopping: this.loadBlockShoppingSetting(),
           blockAIDeclared: this.loadBlockAIDeclaredSetting(),
           blockPersonalOpinion: this.loadBlockPersonalOpinionSetting(),
           blockFictional: this.loadBlockFictionalSetting()
@@ -124,12 +907,7 @@
           enabled: this.getDefaultEnabledState("aiPreference"),
           key: "aiPreference",
           content: this.loadAiContent(),
-          provider: this.loadAiProvider(),
-          // Ollama 配置
-          model: this.loadAiModel(),
-          // 智谱配置
-          zhipuApiKey: this.loadZhipuApiKey(),
-          zhipuModel: this.loadZhipuModel(),
+          ...this.loadAiProviders(),
           autoLike: this.loadAutoLikeSetting()
         },
         speedMode: {
@@ -145,7 +923,7 @@
     loadDefaultButtonStates() {
       let savedStates = {};
       try {
-        savedStates = JSON.parse(localStorage.getItem("douyin_default_toggle_states") || "{}");
+        savedStates = JSON.parse(settingsStorage.getItem("douyin_default_toggle_states") || "{}");
       } catch (error) {
         savedStates = {};
       }
@@ -228,7 +1006,7 @@
     loadKeywords() {
       let savedKeywords = [];
       try {
-        savedKeywords = JSON.parse(localStorage.getItem("douyin_blocked_keywords") || '["\u5E97", "\u7504\u9009"]');
+        savedKeywords = JSON.parse(settingsStorage.getItem("douyin_blocked_keywords") || '["\u5E97", "\u7504\u9009"]');
       } catch (error) {
         savedKeywords = [];
       }
@@ -237,7 +1015,7 @@
     loadKeywordScopes() {
       let savedScopes = {};
       try {
-        savedScopes = JSON.parse(localStorage.getItem("douyin_blocked_keyword_scopes") || "{}");
+        savedScopes = JSON.parse(settingsStorage.getItem("douyin_blocked_keyword_scopes") || "{}");
       } catch (error) {
         savedScopes = {};
       }
@@ -259,56 +1037,71 @@
       return this.getKeywordScopes(keyword)[scope] !== false;
     }
     loadAutoCleanScreenSetting() {
-      return localStorage.getItem("douyin_auto_clean_screen_enabled") === "true";
+      return settingsStorage.getItem("douyin_auto_clean_screen_enabled") === "true";
     }
     loadSpeedSeconds() {
-      const value = parseInt(localStorage.getItem("douyin_speed_mode_seconds") || "6", 10);
+      const value = parseInt(settingsStorage.getItem("douyin_speed_mode_seconds") || "6", 10);
       return Number.isFinite(value) ? Math.min(Math.max(value, 1), 3600) : 6;
     }
     loadSpeedModeType() {
-      const mode = localStorage.getItem("douyin_speed_mode_type") || "fixed";
+      const mode = settingsStorage.getItem("douyin_speed_mode_type") || "fixed";
       return mode === "random" ? "random" : "fixed";
     }
     loadSpeedMinSeconds() {
-      const value = parseInt(localStorage.getItem("douyin_speed_mode_min_seconds") || "5", 10);
+      const value = parseInt(settingsStorage.getItem("douyin_speed_mode_min_seconds") || "5", 10);
       return Number.isFinite(value) ? Math.min(Math.max(value, 1), 3600) : 5;
     }
     loadSpeedMaxSeconds() {
-      const value = parseInt(localStorage.getItem("douyin_speed_mode_max_seconds") || "10", 10);
+      const value = parseInt(settingsStorage.getItem("douyin_speed_mode_max_seconds") || "10", 10);
       return Number.isFinite(value) ? Math.min(Math.max(value, 1), 3600) : 10;
     }
     loadAiContent() {
-      return localStorage.getItem("douyin_ai_content") || "\u9732\u8138\u7684\u7F8E\u5973";
+      return settingsStorage.getItem("douyin_ai_content") || "\u9732\u8138\u7684\u7F8E\u5973";
     }
-    loadAiProvider() {
-      return localStorage.getItem("douyin_ai_provider") || "ollama";
+    loadAiProviders() {
+      const saved = settingsStorage.getItem("douyin_ai_providers");
+      if (saved !== null)
+        return JSON.parse(saved);
+      const settings = {
+        activeProviderId: settingsStorage.getItem("douyin_ai_provider") || "ollama",
+        providers: [
+          {
+            ...AI_PRESETS.ollama,
+            id: "ollama",
+            model: settingsStorage.getItem("douyin_ai_model") || AI_PRESETS.ollama.model
+          },
+          {
+            ...AI_PRESETS.zhipu,
+            id: "zhipu",
+            model: settingsStorage.getItem("douyin_zhipu_model") || AI_PRESETS.zhipu.model,
+            apiKey: settingsStorage.getItem("douyin_zhipu_api_key") || ""
+          }
+        ]
+      };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      return settings;
     }
-    loadAiModel() {
-      return localStorage.getItem("douyin_ai_model") || "qwen3-vl:4b";
-    }
-    loadZhipuApiKey() {
-      return localStorage.getItem("douyin_zhipu_api_key") || "";
-    }
-    loadZhipuModel() {
-      return localStorage.getItem("douyin_zhipu_model") || "glm-4.6v-flash";
+    getAiProvider() {
+      const { providers, activeProviderId } = this.config.aiPreference;
+      return providers.find((provider) => provider.id === activeProviderId);
     }
     loadTargetResolution() {
-      return localStorage.getItem("douyin_target_resolution") || "4K";
+      return settingsStorage.getItem("douyin_target_resolution") || "4K";
     }
     loadPressRSetting() {
-      return localStorage.getItem("douyin_press_r_enabled") !== "false";
+      return settingsStorage.getItem("douyin_press_r_enabled") !== "false";
     }
     loadAutoLikeSetting() {
-      return localStorage.getItem("douyin_auto_like_enabled") !== "false";
+      return settingsStorage.getItem("douyin_auto_like_enabled") !== "false";
     }
     loadBlockNameSetting() {
-      return localStorage.getItem("douyin_block_name_enabled") !== "false";
+      return settingsStorage.getItem("douyin_block_name_enabled") !== "false";
     }
     loadBlockDescSetting() {
-      return localStorage.getItem("douyin_block_desc_enabled") !== "false";
+      return settingsStorage.getItem("douyin_block_desc_enabled") !== "false";
     }
     loadBlockTagsSetting() {
-      return localStorage.getItem("douyin_block_tags_enabled") !== "false";
+      return settingsStorage.getItem("douyin_block_tags_enabled") !== "false";
     }
     saveKeywords(keywords, scopes = {}) {
       const normalizedKeywords = [...new Set(keywords.filter((keyword) => typeof keyword === "string").map((keyword) => keyword.trim()).filter((keyword) => keyword.length > 0))];
@@ -318,112 +1111,108 @@
       }, {});
       this.config.blockKeywords.keywords = normalizedKeywords;
       this.config.blockKeywords.keywordScopes = normalizedScopes;
-      localStorage.setItem("douyin_blocked_keywords", JSON.stringify(normalizedKeywords));
-      localStorage.setItem("douyin_blocked_keyword_scopes", JSON.stringify(normalizedScopes));
+      settingsStorage.setItem("douyin_blocked_keywords", JSON.stringify(normalizedKeywords));
+      settingsStorage.setItem("douyin_blocked_keyword_scopes", JSON.stringify(normalizedScopes));
     }
     saveAutoCleanScreenSetting(enabled) {
       this.config.autoCleanScreen.enabled = enabled;
-      localStorage.setItem("douyin_auto_clean_screen_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_auto_clean_screen_enabled", enabled.toString());
     }
     saveSpeedSeconds(seconds) {
       this.config.speedMode.seconds = seconds;
-      localStorage.setItem("douyin_speed_mode_seconds", seconds.toString());
+      settingsStorage.setItem("douyin_speed_mode_seconds", seconds.toString());
     }
     saveSpeedModeType(mode) {
       this.config.speedMode.mode = mode;
-      localStorage.setItem("douyin_speed_mode_type", mode);
+      settingsStorage.setItem("douyin_speed_mode_type", mode);
     }
     saveSpeedModeRange(minSeconds, maxSeconds) {
       this.config.speedMode.minSeconds = minSeconds;
       this.config.speedMode.maxSeconds = maxSeconds;
-      localStorage.setItem("douyin_speed_mode_min_seconds", minSeconds.toString());
-      localStorage.setItem("douyin_speed_mode_max_seconds", maxSeconds.toString());
+      settingsStorage.setItem("douyin_speed_mode_min_seconds", minSeconds.toString());
+      settingsStorage.setItem("douyin_speed_mode_max_seconds", maxSeconds.toString());
     }
     saveAiContent(content) {
       this.config.aiPreference.content = content;
-      localStorage.setItem("douyin_ai_content", content);
+      settingsStorage.setItem("douyin_ai_content", content);
     }
-    saveAiProvider(provider) {
-      this.config.aiPreference.provider = provider;
-      localStorage.setItem("douyin_ai_provider", provider);
-    }
-    saveAiModel(model) {
-      this.config.aiPreference.model = model;
-      localStorage.setItem("douyin_ai_model", model);
-    }
-    saveZhipuApiKey(apiKey) {
-      this.config.aiPreference.zhipuApiKey = apiKey;
-      localStorage.setItem("douyin_zhipu_api_key", apiKey);
-    }
-    saveZhipuModel(model) {
-      this.config.aiPreference.zhipuModel = model;
-      localStorage.setItem("douyin_zhipu_model", model);
+    saveAiProviders(providers, activeProviderId) {
+      const settings = { providers, activeProviderId };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      Object.assign(this.config.aiPreference, settings);
     }
     saveTargetResolution(resolution) {
       this.config.onlyResolution.resolution = resolution;
-      localStorage.setItem("douyin_target_resolution", resolution);
+      settingsStorage.setItem("douyin_target_resolution", resolution);
     }
     savePressRSetting(enabled) {
       this.config.blockKeywords.pressR = enabled;
-      localStorage.setItem("douyin_press_r_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_press_r_enabled", enabled.toString());
     }
     saveAutoLikeSetting(enabled) {
       this.config.aiPreference.autoLike = enabled;
-      localStorage.setItem("douyin_auto_like_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_auto_like_enabled", enabled.toString());
     }
     saveBlockNameSetting(enabled) {
       this.config.blockKeywords.blockName = enabled;
-      localStorage.setItem("douyin_block_name_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_name_enabled", enabled.toString());
     }
     saveBlockDescSetting(enabled) {
       this.config.blockKeywords.blockDesc = enabled;
-      localStorage.setItem("douyin_block_desc_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_desc_enabled", enabled.toString());
     }
     saveBlockTagsSetting(enabled) {
       this.config.blockKeywords.blockTags = enabled;
-      localStorage.setItem("douyin_block_tags_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_tags_enabled", enabled.toString());
     }
     loadBlockAIGeneratedSetting() {
-      return localStorage.getItem("douyin_block_ai_generated_enabled") === "true";
+      return settingsStorage.getItem("douyin_block_ai_generated_enabled") === "true";
     }
     saveBlockAIGeneratedSetting(enabled) {
       this.config.blockKeywords.blockAIGenerated = enabled;
-      localStorage.setItem("douyin_block_ai_generated_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_ai_generated_enabled", enabled.toString());
     }
     loadBlockAIContainedSetting() {
-      return localStorage.getItem("douyin_block_ai_contained_enabled") === "true";
+      return settingsStorage.getItem("douyin_block_ai_contained_enabled") === "true";
     }
     saveBlockAIContainedSetting(enabled) {
       this.config.blockKeywords.blockAIContained = enabled;
-      localStorage.setItem("douyin_block_ai_contained_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_ai_contained_enabled", enabled.toString());
+    }
+    loadBlockShoppingSetting() {
+      return settingsStorage.getItem("douyin_block_shopping_enabled") === "true";
+    }
+    saveBlockShoppingSetting(enabled) {
+      this.config.blockKeywords.blockShopping = enabled;
+      settingsStorage.setItem("douyin_block_shopping_enabled", enabled.toString());
     }
     loadBlockAIDeclaredSetting() {
-      return localStorage.getItem("douyin_block_ai_declared_enabled") === "true";
+      return settingsStorage.getItem("douyin_block_ai_declared_enabled") === "true";
     }
     saveBlockAIDeclaredSetting(enabled) {
       this.config.blockKeywords.blockAIDeclared = enabled;
-      localStorage.setItem("douyin_block_ai_declared_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_ai_declared_enabled", enabled.toString());
     }
     loadBlockPersonalOpinionSetting() {
-      return localStorage.getItem("douyin_block_personal_opinion_enabled") === "true";
+      return settingsStorage.getItem("douyin_block_personal_opinion_enabled") === "true";
     }
     saveBlockPersonalOpinionSetting(enabled) {
       this.config.blockKeywords.blockPersonalOpinion = enabled;
-      localStorage.setItem("douyin_block_personal_opinion_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_personal_opinion_enabled", enabled.toString());
     }
     loadBlockFictionalSetting() {
-      return localStorage.getItem("douyin_block_fictional_enabled") === "true";
+      return settingsStorage.getItem("douyin_block_fictional_enabled") === "true";
     }
     saveBlockFictionalSetting(enabled) {
       this.config.blockKeywords.blockFictional = enabled;
-      localStorage.setItem("douyin_block_fictional_enabled", enabled.toString());
+      settingsStorage.setItem("douyin_block_fictional_enabled", enabled.toString());
     }
     saveDefaultEnabledState(key, enabled) {
       if (!this.isToggleButtonStateKey(key)) {
         return;
       }
       this.defaultButtonStates[key] = enabled ? "enabled" : "disabled";
-      localStorage.setItem("douyin_default_toggle_states", JSON.stringify(this.defaultButtonStates));
+      settingsStorage.setItem("douyin_default_toggle_states", JSON.stringify(this.defaultButtonStates));
     }
     saveDefaultEnabledStates(states) {
       Object.keys(states).forEach((key) => {
@@ -431,7 +1220,7 @@
           this.defaultButtonStates[key] = this.normalizeDefaultButtonState(key, states[key]);
         }
       });
-      localStorage.setItem("douyin_default_toggle_states", JSON.stringify(this.defaultButtonStates));
+      settingsStorage.setItem("douyin_default_toggle_states", JSON.stringify(this.defaultButtonStates));
     }
     applyButtonStatesToCurrentSession(states) {
       Object.keys(states).forEach((key) => {
@@ -467,6 +1256,7 @@
 
   // src/core/selectors.js
   var SELECTORS = {
+    liveCard: "[data-e2e='feed-live']",
     activeVideo: "[data-e2e='feed-active-video']",
     resolutionOptions: [
       ".xgplayer-playing div.virtual > div.item",
@@ -480,7 +1270,8 @@
     adIndicator: 'svg[viewBox="0 0 30 16"]',
     videoElement: "video",
     videoDesc: '[data-e2e="video-desc"]',
-    officialContentIndicator: ".safetyBar"
+    officialContentIndicator: ".safetyBar",
+    shoppingAnchor: ".xgplayer-shop-anchor"
   };
 
   // src/utils/dom.js
@@ -626,98 +1417,195 @@
     }
   };
 
-  // src/stats/StatsStore.js
-  var StatsStore = class {
-    constructor(options = {}) {
-      this.dbName = options.dbName || "douyin-enhancer-stats";
-      this.storeName = options.storeName || "dailyStats";
-      this.version = options.version || 1;
-      this.db = null;
-    }
-    async open() {
-      if (this.db)
-        return this.db;
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open(this.dbName, this.version);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains(this.storeName)) {
-            db.createObjectStore(this.storeName, { keyPath: "date" });
-          }
+  // src/ui/AIProviderDialog.js
+  function testImage() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 128, 128);
+    return canvas.toDataURL("image/jpeg");
+  }
+  function showAIProviderDialog(ui, factory) {
+    const ai = ui.config.get("aiPreference");
+    const providers = [...ai.providers];
+    let activeId = ai.activeProviderId;
+    let editingId;
+    const presets = { ...AI_PRESETS, custom: { name: "", model: "", baseUrl: "", apiKey: "" } };
+    const content = `
+        <style>
+            .ai-preference-dialog {width:min(420px,90vw);max-height:88vh;overflow:auto;box-sizing:border-box;color:white;font-size:14px}
+            .ai-preference-dialog section {display:grid;gap:12px}
+            .ai-preference-dialog [hidden] {display:none!important}
+            .ai-preference-dialog .ai-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+            .ai-preference-dialog .ai-item {background:#ffffff0e;border-radius:8px;padding:10px;margin-bottom:6px}
+            .ai-preference-dialog button {cursor:pointer;color:white;background:#ffffff19;padding:5px 9px;border:0;border-radius:5px}
+            .ai-preference-dialog button:hover {background:#ffffff33}
+            .ai-preference-dialog button:disabled {opacity:.45;cursor:default}
+            .ai-preference-dialog input:not([type=radio],[type=checkbox]) {box-sizing:border-box;width:100%;padding:8px;margin-top:5px;background:#ffffff15;border:1px solid #ffffff40;color:white;border-radius:5px}
+            .ai-preference-dialog input {accent-color:#fe2c55}
+            .ai-preference-dialog small {display:block;color:#bbb;line-height:1.6;overflow-wrap:anywhere}
+        </style>
+        <section class="ai-main">
+            <div class="ai-row" style="justify-content:space-between">AI \u63D0\u4F9B\u5546<button class="ai-add">\uFF0B \u6DFB\u52A0\u63D0\u4F9B\u5546</button></div>
+            <div class="ai-list"></div>
+            <label>\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F<input class="ai-content-input" placeholder="\u4F8B\u5982\uFF1A\u98CE\u666F\u3001\u732B\u54AA"></label>
+            <label><input type="checkbox" class="auto-like-checkbox"> \u5224\u5B9A\u4E3A\u559C\u6B22\u65F6\u81EA\u52A8\u70B9\u8D5E\uFF08Z \u952E\uFF09</label>
+        </section>
+        <section class="ai-editor" hidden>
+            <div class="ai-row">${Object.entries(presets).map(([id, p]) => `<button data-preset="${id}">${p.name || "\u81EA\u5B9A\u4E49"}</button>`).join("")}</div>
+            <label>\u540D\u79F0<input name="name"></label>
+            <label>Base URL<input name="baseUrl" placeholder="https://example.com/v1"></label>
+            <small>\u81EA\u52A8\u8FFD\u52A0 /chat/completions\u3002\u8BF7\u4EC5\u4F7F\u7528\u53EF\u4FE1\u5730\u5740\u3002</small>
+            <label>API Key\uFF08\u6309\u670D\u52A1\u8981\u6C42\u586B\u5199\uFF09<input name="apiKey" type="password" autocomplete="off"></label>
+            <small>\u5BC6\u94A5\u4EE5\u660E\u6587\u4FDD\u5B58\uFF0C\u5F00\u542F\u76EE\u5F55\u540C\u6B65\u540E\u4F1A\u5199\u5165\u8BBE\u7F6E\u6587\u4EF6\u3002</small>
+            <label>\u89C6\u89C9\u6A21\u578B<input name="model" list="ai-model-options"></label>
+            <datalist id="ai-model-options"></datalist>
+            <div class="ai-row"><button class="ai-test">\u6D4B\u8BD5\u8FDE\u63A5</button><button class="ai-guide">\u667A\u8C31\u6CE8\u518C\u6559\u7A0B</button></div>
+            <small class="ai-result" role="status"></small>
+            <div class="ai-row"><button class="ai-apply" style="background:#fe2c55">\u5E94\u7528\u5230\u5217\u8868</button><button class="ai-back">\u53D6\u6D88\u7F16\u8F91</button></div>
+        </section>
+        <small class="ai-error" role="alert" style="color:#ff8297"></small>
+    `;
+    const dialog = factory.createDialog("ai-preference-dialog", "\u8BBE\u7F6E AI \u559C\u597D", content, () => {
+      const contentValue = preference.value.trim();
+      const selected = providers.find((p) => p.id === activeId);
+      try {
+        if (!contentValue)
+          throw new Error("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
+        validateProvider(selected);
+      } catch (error) {
+        warning.textContent = error.message;
+        return false;
+      }
+      ui.config.saveAiProviders(providers, activeId);
+      ui.config.saveAiContent(contentValue);
+      ui.config.saveAutoLikeSetting(autoLike.checked);
+      ui.onAiSettingsSaved();
+      ui.notificationManager.showMessage(`\u{1F916} AI \u559C\u597D\u5DF2\u4FDD\u5B58 \xB7 ${selected.name}`);
+      return true;
+    });
+    if (!dialog)
+      return;
+    const find = (selector) => dialog.querySelector(selector);
+    const main = find(".ai-main");
+    const editor = find(".ai-editor");
+    const footer = find(".dialog-confirm").parentElement;
+    const list = find(".ai-list");
+    const preference = find(".ai-content-input");
+    const autoLike = find(".auto-like-checkbox");
+    const warning = find(".ai-error");
+    const result = find(".ai-result");
+    const test = find(".ai-test");
+    const fields = [...editor.querySelectorAll("input")];
+    preference.value = ai.content;
+    autoLike.checked = ai.autoLike;
+    find(".dialog-confirm").textContent = "\u4FDD\u5B58";
+    dialog.addEventListener("click", (e) => e.stopPropagation());
+    function renderList() {
+      editor.hidden = true;
+      main.hidden = footer.hidden = false;
+      warning.textContent = "";
+      list.replaceChildren();
+      for (const provider of providers) {
+        const row = document.createElement("div");
+        row.className = "ai-row ai-item";
+        row.innerHTML = `
+                <label class="ai-row" style="flex:1;min-width:0;cursor:pointer">
+                    <input type="radio" name="dy-ai-provider">
+                    <span style="flex:1;overflow-wrap:anywhere">${factory.escapeHtml(provider.name)}<small>${factory.escapeHtml(provider.model)}</small></span>
+                </label>
+                <button class="edit">\u7F16\u8F91</button><button class="remove">\u5220\u9664</button>`;
+        const radio = row.querySelector("input");
+        radio.checked = provider.id === activeId;
+        radio.onchange = () => {
+          activeId = provider.id;
+          warning.textContent = "";
         };
-        request.onsuccess = () => {
-          this.db = request.result;
-          resolve(this.db);
+        row.querySelector(".edit").onclick = () => openEditor(provider);
+        const remove = row.querySelector(".remove");
+        remove.disabled = providers.length === 1;
+        if (remove.disabled)
+          remove.title = "\u8BF7\u81F3\u5C11\u4FDD\u7559\u4E00\u4E2A\u63D0\u4F9B\u5546";
+        remove.onclick = () => {
+          providers.splice(providers.indexOf(provider), 1);
+          if (activeId === provider.id)
+            activeId = providers[0].id;
+          renderList();
         };
-        request.onerror = () => reject(request.error);
-      });
+        list.append(row);
+      }
     }
-    async get(date) {
-      const db = await this.open();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.storeName, "readonly");
-        const store = tx.objectStore(this.storeName);
-        const request = store.get(date);
-        request.onsuccess = () => resolve(request.result || null);
-        request.onerror = () => reject(request.error);
-      });
+    function updateHints() {
+      const url = find("[name=baseUrl]").value.trim().replace(/\/+$/, "");
+      const models = {
+        [AI_PRESETS.ollama.baseUrl]: ["qwen3-vl:4b", "qwen2.5vl:7b"],
+        [AI_PRESETS.zhipu.baseUrl]: ["glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.6v"],
+        [AI_PRESETS.basalt.baseUrl]: [AI_PRESETS.basalt.model]
+      };
+      find("#ai-model-options").replaceChildren(...(models[url] || []).map((model) => new Option(model, model)));
+      find(".ai-guide").hidden = url !== AI_PRESETS.zhipu.baseUrl;
+      warning.textContent = result.textContent = "";
     }
-    async put(record) {
-      const db = await this.open();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.storeName, "readwrite");
-        const store = tx.objectStore(this.storeName);
-        const request = store.put(record);
-        request.onsuccess = () => resolve(record);
-        request.onerror = () => reject(request.error);
-      });
+    function fill(provider) {
+      for (const field of fields)
+        field.value = provider[field.name];
+      updateHints();
     }
-    async getAll() {
-      const db = await this.open();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.storeName, "readonly");
-        const store = tx.objectStore(this.storeName);
-        const request = store.getAll();
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-      });
+    function openEditor(provider) {
+      editingId = provider.id;
+      main.hidden = footer.hidden = true;
+      editor.hidden = false;
+      fill(provider);
     }
-    async getRange(startDate, endDate) {
-      const db = await this.open();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.storeName, "readonly");
-        const store = tx.objectStore(this.storeName);
-        const range = IDBKeyRange.bound(startDate, endDate);
-        const request = store.getAll(range);
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-      });
+    function readProvider() {
+      const provider = Object.fromEntries(fields.map((field) => [field.name, field.value.trim()]));
+      provider.baseUrl = provider.baseUrl.replace(/\/+$/, "");
+      validateProvider(provider);
+      return provider;
     }
-    async importAll(records) {
-      const db = await this.open();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.storeName, "readwrite");
-        const store = tx.objectStore(this.storeName);
-        for (const record of records) {
-          store.put(record);
+    find(".ai-add").onclick = () => openEditor(presets.custom);
+    find(".ai-back").onclick = renderList;
+    find(".ai-guide").onclick = () => factory.showZhipuGuideDialog();
+    for (const button of editor.querySelectorAll("[data-preset]")) {
+      button.onclick = () => fill(presets[button.dataset.preset]);
+    }
+    editor.oninput = updateHints;
+    find(".ai-apply").onclick = () => {
+      try {
+        const provider = readProvider();
+        if (editingId) {
+          providers[providers.findIndex((p) => p.id === editingId)] = { ...provider, id: editingId };
+        } else {
+          activeId = crypto.randomUUID();
+          providers.push({ ...provider, id: activeId });
         }
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-    }
-  };
+        renderList();
+      } catch (error) {
+        warning.textContent = error.message;
+      }
+    };
+    test.onclick = async () => {
+      warning.textContent = "";
+      test.disabled = true;
+      result.textContent = "\u6B63\u5728\u53D1\u9001\u7EAF\u7EA2\u8272\u6D4B\u8BD5\u56FE\u7247\u2026";
+      try {
+        const answer = await classifyImage(readProvider(), "\u7EA2\u8272\u56FE\u7247", testImage());
+        if (answer !== "\u662F" && answer !== "\u4E0D\u662F")
+          throw new Error(`\u6A21\u578B\u672A\u6309\u8981\u6C42\u56DE\u7B54\u201C\u662F\u201D\u6216\u201C\u4E0D\u662F\u201D\uFF1A${answer}`);
+        if (result.textContent)
+          result.textContent = answer === "\u662F" ? "\u8FDE\u63A5\u6210\u529F\uFF0C\u56FE\u7247\u8BC6\u522B\u6B63\u786E" : "\u5DF2\u8FDE\u63A5\uFF0C\u6A21\u578B\u672A\u6B63\u786E\u8BC6\u522B\u7EA2\u8272\u56FE\u7247";
+      } catch (error) {
+        if (result.textContent)
+          result.textContent = error.message;
+      } finally {
+        test.disabled = false;
+      }
+    };
+    renderList();
+  }
 
   // src/stats/StatsTracker.js
-  var STAT_FIELDS = [
-    "videoCount",
-    "watchTimeSec",
-    "skipLiveCount",
-    "skipAdCount",
-    "blockKeywordCount",
-    "aiLikeCount",
-    "speedSkipCount"
-  ];
   var StatsTracker = class {
     constructor(store = new StatsStore(), options = {}) {
       this.store = store;
@@ -726,6 +1614,9 @@
       this.currentRecord = null;
       this.flushTimer = null;
       this.timeRemainder = 0;
+      this.revision = 0;
+      this.flushedRevision = 0;
+      this.flushQueue = Promise.resolve();
       this.updateHandlers = [];
     }
     async init() {
@@ -765,20 +1656,26 @@
       await this.ensureDate(today);
     }
     async ensureDate(dateStr) {
+      var _a;
       if (this.currentDate === dateStr && this.currentRecord)
         return;
-      const existing = await this.store.get(dateStr);
+      if (((_a = this.dateChange) == null ? void 0 : _a.date) === dateStr)
+        return this.dateChange.promise;
+      const change = { date: dateStr, promise: this.loadDate(dateStr) };
+      this.dateChange = change;
+      try {
+        await change.promise;
+      } finally {
+        if (this.dateChange === change)
+          this.dateChange = null;
+      }
+    }
+    async loadDate(dateStr) {
+      await this.flush();
+      const existing = await this.store.getForTracking(dateStr);
       this.currentDate = dateStr;
       this.currentRecord = existing || this.getEmptyRecord(dateStr);
       this.timeRemainder = 0;
-      this.scheduleFlush(true);
-      this.emitUpdate();
-    }
-    async refreshCurrent() {
-      const dateStr = this.currentDate || this.formatDate(/* @__PURE__ */ new Date());
-      const existing = await this.store.get(dateStr);
-      this.currentDate = dateStr;
-      this.currentRecord = existing || this.getEmptyRecord(dateStr);
       this.emitUpdate();
     }
     async maybeRollOver() {
@@ -794,6 +1691,7 @@
         return;
       const value = Number.isFinite(delta) ? delta : 0;
       this.currentRecord[field] = (this.currentRecord[field] || 0) + value;
+      this.revision++;
       this.scheduleFlush();
       this.emitUpdate();
     }
@@ -815,29 +1713,35 @@
       }
       return this.getEmptyRecord(this.formatDate(/* @__PURE__ */ new Date()));
     }
-    scheduleFlush(immediate = false) {
+    scheduleFlush() {
       if (this.flushTimer)
         return;
-      const delay = immediate ? 0 : this.flushIntervalMs;
       this.flushTimer = setTimeout(() => {
         this.flushTimer = null;
         this.flush().catch(() => {
         });
-      }, delay);
+      }, this.flushIntervalMs);
     }
-    async flush() {
-      if (!this.currentRecord)
-        return;
-      await this.store.put(this.currentRecord);
+    flush() {
+      const result = this.flushQueue.then(async () => {
+        if (!this.currentRecord || this.flushedRevision === this.revision)
+          return;
+        const revision = this.revision;
+        await this.store.put({ ...this.currentRecord });
+        this.flushedRevision = revision;
+      });
+      this.flushQueue = result.catch(() => {
+      });
+      return result;
     }
   };
 
   // src/ui/UIManager.js
-  var UIFactory = class _UIFactory {
+  var UIFactory = class {
     static escapeHtml(value) {
       return String(value != null ? value : "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
-    static buildZhipuErrorDetails(errorDetails = {}) {
+    static buildAiErrorDetails(errorDetails = {}) {
       const rows = [];
       if (errorDetails.status) {
         rows.push(`
@@ -1075,7 +1979,7 @@
       });
     }
     // 错误提示弹窗，根据服务商显示不同内容
-    static showErrorDialog(provider = "ollama", errorDetails = null) {
+    static showErrorDialog(providerName, errorDetails) {
       const dialog = document.createElement("div");
       dialog.className = "error-dialog-" + Date.now();
       dialog.style.cssText = `
@@ -1097,99 +2001,13 @@
                 box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             `;
-      if (provider === "zhipu") {
-        const errorDetailsHtml = this.buildZhipuErrorDetails(errorDetails);
-        const zhipuErrorContent = errorDetailsHtml || `
-                    <div style="background: rgba(254,44,85,0.08); border: 1px solid rgba(254,44,85,0.25); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <div style="color: rgba(255,255,255,0.8); line-height: 1.6;">\u672A\u83B7\u53D6\u5230\u5177\u4F53\u62A5\u9519\u5185\u5BB9</div>
-                    </div>
-                `;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u667A\u8C31 API \u8C03\u7528\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u4EE5\u4E0B\u4E3A\u63A5\u53E3\u8FD4\u56DE\u7684\u5177\u4F53\u62A5\u9519\u4FE1\u606F</p>
-                    </div>
-
-                    ${zhipuErrorContent}
-
-                    <div style="text-align: center;">
-                        <button class="zhipu-guide-btn" style="
-                            background: transparent;
-                            color: #fe2c55;
-                            border: 1px solid #fe2c55;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                            margin-right: 10px;
-                        ">\u67E5\u770B\u6CE8\u518C\u6559\u7A0B</button>
-                        <button class="error-dialog-close" style="
-                            background: #fe2c55;
-                            color: white;
-                            border: none;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                        ">\u5173\u95ED</button>
-                    </div>
-                `;
-      } else {
-        const commonStyle = `background: rgba(255, 255, 255, 0.1); padding: 8px; border-radius: 4px; font-family: monospace; margin: 5px 0; display: block; user-select: text;`;
-        const h3Style = `color: #fe2c55; margin: 15px 0 8px 0; font-size: 15px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 5px;`;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u8FDE\u63A5\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u8BF7\u786E\u4FDD <a href="https://ollama.com/" target="_blank" style="color: #fe2c55;">Ollama</a> \u5DF2\u8FD0\u884C\u5E76\u914D\u7F6E\u8DE8\u57DF\u8BBF\u95EE</p>
-                    </div>
-
-                    <div style="background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <h3 style="${h3Style}">\u{1F5A5}\uFE0F Windows \u914D\u7F6E</h3>
-                        <ol style="padding-left: 20px; margin: 0; line-height: 1.6;">
-                            <li>\u6253\u5F00 <strong>\u63A7\u5236\u9762\u677F</strong> -> \u7CFB\u7EDF -> \u9AD8\u7EA7\u7CFB\u7EDF\u8BBE\u7F6E -> \u73AF\u5883\u53D8\u91CF</li>
-                            <li>\u5728 <strong>\u7528\u6237\u53D8\u91CF</strong> \u70B9\u51FB\u65B0\u5EFA\uFF0C\u6DFB\u52A0\u4E24\u4E2A\u53D8\u91CF\uFF1A
-                                <div style="${commonStyle}">
-                                    OLLAMA_HOST = 0.0.0.0<br>
-                                    OLLAMA_ORIGINS = *
-                                </div>
-                            </li>
-                            <li>\u70B9\u51FB\u786E\u5B9A\u4FDD\u5B58\uFF0C\u91CD\u542F Ollama</li>
-                        </ol>
-
-                        <h3 style="${h3Style}">\u{1F34E} macOS \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">\u6253\u5F00\u7EC8\u7AEF\u8FD0\u884C\u4EE5\u4E0B\u547D\u4EE4\uFF0C\u7136\u540E\u91CD\u542F Ollama\uFF1A</div>
-                        <code style="${commonStyle}">
-                            launchctl setenv OLLAMA_HOST "0.0.0.0"<br>
-                            launchctl setenv OLLAMA_ORIGINS "*"
-                        </code>
-
-                        <h3 style="${h3Style}">\u{1F427} Linux (systemd) \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">1. \u7F16\u8F91\u670D\u52A1\u914D\u7F6E: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl edit ollama.service</code></div>
-                        <div style="margin-bottom: 5px;">2. \u5728 <code style="color:#aaa">[Service]</code> \u4E0B\u65B9\u6DFB\u52A0\uFF1A</div>
-                        <code style="${commonStyle}">
-                            [Service]<br>
-                            Environment="OLLAMA_HOST=0.0.0.0"<br>
-                            Environment="OLLAMA_ORIGINS=*"
-                        </code>
-                        <div style="margin-top: 5px;">3. \u91CD\u542F\u670D\u52A1: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl daemon-reload && sudo systemctl restart ollama</code></div>
-                    </div>
-
-                    <div style="text-align: center;">
-                        <div class="error-dialog-close" style="margin-top: 10px; font-size: 14px; color: #fe2c55; cursor: pointer; text-decoration: underline;">\u5173\u95ED</div>
-                    </div>
-                `;
-      }
+      dialog.innerHTML = `
+                <div style="font-size:18px;margin-bottom:16px">\u26A0\uFE0F ${this.escapeHtml(providerName)} \u8C03\u7528\u5931\u8D25\uFF0CAI \u559C\u597D\u5DF2\u5173\u95ED</div>
+                ${this.buildAiErrorDetails(errorDetails)}
+                <button class="error-dialog-close" style="color:white;background:#fe2c55;padding:6px 20px;border:0;border-radius:5px;cursor:pointer">\u5173\u95ED</button>
+            `;
       document.body.appendChild(dialog);
-      dialog.querySelector(".error-dialog-close").addEventListener("click", () => {
-        dialog.remove();
-      });
-      const guideBtn = dialog.querySelector(".zhipu-guide-btn");
-      if (guideBtn) {
-        guideBtn.addEventListener("click", () => {
-          dialog.remove();
-          _UIFactory.showZhipuGuideDialog();
-        });
-      }
+      dialog.querySelector(".error-dialog-close").onclick = () => dialog.remove();
       dialog.addEventListener("click", (e) => {
         if (e.target === dialog)
           dialog.remove();
@@ -1646,6 +2464,7 @@
                     <button class="default-states-cancel-btn" style="flex: 1; padding: 8px 10px; background: rgba(255,255,255,0.08); color: white; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; cursor: pointer;">\u53D6\u6D88</button>
                 </div>
             `;
+      dialog.firstElementChild.after(scriptData.createControls());
       document.body.appendChild(dialog);
       const closeDialog = () => dialog.remove();
       dialog.querySelector(".default-states-close-btn").addEventListener("click", closeDialog);
@@ -1783,14 +2602,6 @@
                     </div>
                 </div>
 
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-                    <div style="color: rgba(255,255,255,0.85); font-weight: 600;">\u6570\u636E\u5BFC\u5165/\u5BFC\u51FA</div>
-                    <div style="color: rgba(255,255,255,0.6); font-size: 11px;">\u5BFC\u5165\u540C\u65E5\u6570\u636E\u5C06\u8986\u76D6\u672C\u5730</div>
-                </div>
-                <div class="stats-actions" style="display: flex; gap: 10px;">
-                    <button class="stats-export-btn" style="flex: 1; padding: 8px 10px; background: #2d8cf0; color: #ffffff !important; font-weight: 600; border: none; border-radius: 6px; cursor: pointer;">\u5BFC\u51FA\u6570\u636E</button>
-                    <button class="stats-import-btn" style="flex: 1; padding: 8px 10px; background: #19be6b; color: #ffffff !important; font-weight: 600; border: none; border-radius: 6px; cursor: pointer;">\u5BFC\u5165\u6570\u636E</button>
-                </div>
             `;
       document.body.appendChild(dialog);
       dialog.querySelector(".stats-close-btn").addEventListener("click", () => dialog.remove());
@@ -1801,6 +2612,7 @@
       const rangeSelect = dialog.querySelector(".stats-range-select");
       const yearSelect = dialog.querySelector(".stats-year-select");
       const store = this.statsTracker.getStore();
+      await this.statsTracker.flush();
       const allRecords = await store.getAll();
       const years = Array.from(new Set(allRecords.map((r) => Number((r.date || "").slice(0, 4))).filter(Boolean))).sort();
       const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
@@ -1824,59 +2636,11 @@
       };
       rangeSelect.addEventListener("change", renderSummary);
       yearSelect.addEventListener("change", renderYearViews);
-      dialog.querySelector(".stats-export-btn").addEventListener("click", async () => {
-        const records = await store.getAll();
-        const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "douyin-stats.json";
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-      });
-      dialog.querySelector(".stats-import-btn").addEventListener("click", () => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = "application/json";
-        input.onchange = async () => {
-          if (!input.files || input.files.length === 0)
-            return;
-          const file = input.files[0];
-          const text = await file.text();
-          let records = [];
-          try {
-            records = JSON.parse(text);
-          } catch (err) {
-            alert("\u5BFC\u5165\u5931\u8D25\uFF1A\u6587\u4EF6\u683C\u5F0F\u4E0D\u6B63\u786E");
-            return;
-          }
-          const confirmed = confirm("\u5982\u6709\u91CD\u590D\u65E5\u671F\uFF0C\u5C06\u4EE5\u5BFC\u5165\u6570\u636E\u4E3A\u51C6\uFF0C\u8986\u76D6\u672C\u5730\u5B58\u91CF\u3002\u662F\u5426\u7EE7\u7EED\uFF1F");
-          if (!confirmed)
-            return;
-          const normalized = records.filter((item) => item && typeof item.date === "string").map((item) => this.normalizeRecord(item));
-          await store.importAll(normalized);
-          await this.statsTracker.refreshCurrent();
-          await renderSummary();
-          await renderYearViews();
-          this.notificationManager.showMessage("\u{1F4E5} \u6570\u636E\u5BFC\u5165\u5B8C\u6210");
-        };
-        input.click();
-      });
       await renderSummary();
       await renderYearViews();
       setTimeout(() => {
         this.statsDialogBusy = false;
       }, 120);
-    }
-    normalizeRecord(record) {
-      const normalized = { date: record.date };
-      STAT_FIELDS.forEach((field) => {
-        const value = Number(record[field]);
-        normalized[field] = Number.isFinite(value) ? value : 0;
-      });
-      return normalized;
     }
     async getRangeRecords(store, range) {
       const now = /* @__PURE__ */ new Date();
@@ -2125,188 +2889,16 @@
       });
     }
     showAiPreferenceDialog() {
-      const aiConfig = this.config.get("aiPreference");
-      const currentContent = aiConfig.content;
-      const currentProvider = aiConfig.provider;
-      const currentOllamaModel = aiConfig.model;
-      const currentZhipuApiKey = aiConfig.zhipuApiKey;
-      const currentZhipuModel = aiConfig.zhipuModel;
-      const autoLikeEnabled = aiConfig.autoLike;
-      const zhipuModels = [
-        { value: "glm-4.6v-flash", label: "GLM-4.6V-Flash (\u514D\u8D39, \u9AD8\u5CF0\u671F\u4E0D\u7A33\u5B9A)" },
-        { value: "glm-4.6v-flashx", label: "GLM-4.6V-FlashX (\u4ED8\u8D39,\u6BD4GLM-4.6V\u54CD\u5E94\u5FEB)" },
-        { value: "glm-4.6v", label: "GLM-4.6V (\u4ED8\u8D39)" }
-      ];
-      const isZhipuCustomModel = !zhipuModels.some((m) => m.value === currentZhipuModel);
-      const ollamaModels = ["qwen3-vl:4b", "qwen2.5vl:7b"];
-      const isOllamaCustomModel = !ollamaModels.includes(currentOllamaModel);
-      const selectStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px; appearance: none; cursor: pointer;`;
-      const inputStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;`;
-      const labelStyle = `color: rgba(255, 255, 255, 0.7); font-size: 12px; display: block; margin-bottom: 5px;`;
-      const content = `
-                <!-- \u60F3\u770B\u7684\u5185\u5BB9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F\uFF08\u4F8B\u5982\uFF1A\u9732\u8138\u7684\u7F8E\u5973\u3001\u732B\u54AA\uFF09</label>
-                    <input type="text" class="ai-content-input" value="${currentContent}" placeholder="\u8F93\u5165\u4F60\u60F3\u770B\u7684\u5185\u5BB9" style="${inputStyle}">
-                </div>
-
-                <!-- \u670D\u52A1\u5546\u9009\u62E9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">AI\u670D\u52A1\u5546</label>
-                    <div style="position: relative;">
-                        <select class="ai-provider-select" style="${selectStyle}">
-                            <option value="ollama" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "ollama" ? "selected" : ""}>Ollama (\u672C\u5730\u90E8\u7F72\uFF0C\u63A8\u8350)</option>
-                            <option value="zhipu" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "zhipu" ? "selected" : ""}>\u667A\u8C31AI (\u5728\u7EBF)</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                </div>
-
-                <!-- Ollama \u914D\u7F6E\u533A\u57DF -->
-                <div class="ollama-config-section" style="display: ${currentProvider === "ollama" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">Ollama \u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="ollama-model-select" style="${selectStyle}">
-                            <option value="qwen3-vl:4b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen3-vl:4b" ? "selected" : ""}>qwen3-vl:4b (\u63A8\u8350)</option>
-                            <option value="qwen2.5vl:7b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen2.5vl:7b" ? "selected" : ""}>qwen2.5vl:7b</option>
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isOllamaCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="ollama-model-input" value="${isOllamaCustomModel ? currentOllamaModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isOllamaCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px;">
-                        \u63D0\u793A\uFF1A\u9700\u8981\u5B89\u88C5 <a href="https://ollama.com/" target="_blank" style="color: #fe2c55; text-decoration: underline;">Ollama</a> \u5E76\u4E0B\u8F7D\u89C6\u89C9\u6A21\u578B
-                    </div>
-                </div>
-
-                <!-- \u667A\u8C31\u914D\u7F6E\u533A\u57DF -->
-                <div class="zhipu-config-section" style="display: ${currentProvider === "zhipu" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">API Key</label>
-                    <input type="password" class="zhipu-apikey-input" value="${currentZhipuApiKey}" placeholder="\u8F93\u5165\u667A\u8C31 API Key" style="${inputStyle}">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 8px;">
-                        \u524D\u5F80 <a href="https://www.bigmodel.cn/invite?icode=GrgfvImGKwdq1i6nWogBXQZ3c5owLmCCcMQXWcJRS8E%3D" target="_blank" style="color: #fe2c55; text-decoration: underline;">\u667A\u8C31</a> \u6CE8\u518C\u83B7\u53D6\u514D\u8D39 API Key\uFF0C
-                        <span class="zhipu-guide-trigger" style="color: #fe2c55; cursor: pointer; text-decoration: underline;">\u67E5\u770B\u6559\u7A0B</span>
-                    </div>
-
-                    <label style="${labelStyle} margin-top: 15px;">\u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="zhipu-model-select" style="${selectStyle}">
-                            ${zhipuModels.map((m) => `<option value="${m.value}" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentZhipuModel === m.value ? "selected" : ""}>${m.label}</option>`).join("")}
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isZhipuCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="zhipu-model-input" value="${isZhipuCustomModel ? currentZhipuModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isZhipuCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px; line-height: 1.7;">
-                        <div>\u65E0\u8D44\u6E90\u5305\u65F6\u81EA\u52A8\u6309\u76EE\u5F55\u4EF7\u6263\u667A\u8C31\u7684\u8D26\u6237\u4F59\u989D</div>
-                        <div style="margin-top: 6px;">\u63A8\u8350\u7279\u60E0\u4E13\u533A\u7684\u8FD9\u4E24\u4E2A\u5957\u9910</div>
-                        <div>GLM-4.6V-FlashX\uFF1A2.9 \u5143 / 1000 \u4E07 token</div>
-                        <div>GLM-4.6V\uFF1A5.9 \u5143 / 1000 \u4E07 token</div>
-                        <div style="margin-top: 6px;">\u8FD9\u662F\u6211\u5728 2026 \u5E74 3 \u6708 12 \u65E5\u770B\u5230\u7684\u6D3B\u52A8\u63A8\u8350\uFF0C\u6D3B\u52A8\u53EF\u80FD\u53D8\u5316\u3002</div>
-                        <div>\u5982\u53D8\u5316\u8BF7\u81EA\u884C\u67E5\u9605\u667A\u8C31\u5B98\u65B9\u6587\u6863\uFF0C\u9009\u62E9\u65B0\u7684\u6A21\u578B\u6216\u4F18\u60E0\u5957\u9910\u3002</div>
-                    </div>
-                </div>
-
-                <!-- \u81EA\u52A8\u70B9\u8D5E\u9009\u9879 -->
-                <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="auto-like-checkbox" ${autoLikeEnabled ? "checked" : ""} style="margin-right: 8px; transform: scale(1.2);">
-                        AI\u5224\u5B9A\u4E3A\u559C\u6B22\u7684\u5185\u5BB9\u5C06\u81EA\u52A8\u70B9\u8D5E\uFF08Z\u952E\uFF09
-                    </label>
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 5px; margin-left: 24px;">
-                        \u5E2E\u52A9\u6296\u97F3\u7B97\u6CD5\u4E86\u89E3\u4F60\u559C\u6B22\u6B64\u7C7B\u5185\u5BB9
-                    </div>
-                </div>
-            `;
-      const dialog = UIFactory.createDialog("ai-preference-dialog", "\u8BBE\u7F6EAI\u559C\u597D", content, () => {
-        const contentInput = dialog.querySelector(".ai-content-input");
-        const providerSelect2 = dialog.querySelector(".ai-provider-select");
-        const autoLikeCheckbox = dialog.querySelector(".auto-like-checkbox");
-        const contentValue = contentInput.value.trim();
-        const providerValue = providerSelect2.value;
-        if (!contentValue) {
-          alert("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
-          return false;
-        }
-        if (providerValue === "zhipu") {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          const zhipuModelSelect2 = dialog.querySelector(".zhipu-model-select");
-          const zhipuModelInput2 = dialog.querySelector(".zhipu-model-input");
-          const apiKey = apiKeyInput.value.trim();
-          if (!apiKey) {
-            alert("\u8BF7\u8F93\u5165\u667A\u8C31 API Key\n\n\u{1F449} \u524D\u5F80\u667A\u8C31\u5F00\u653E\u5E73\u53F0\u514D\u8D39\u6CE8\u518C\u83B7\u53D6");
-            UIFactory.showZhipuGuideDialog();
-            return false;
-          }
-          let zhipuModel = zhipuModelSelect2.value === "custom" ? zhipuModelInput2.value.trim() : zhipuModelSelect2.value;
-          if (!zhipuModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveZhipuApiKey(apiKey);
-          this.config.saveZhipuModel(zhipuModel);
-        } else {
-          const ollamaModelSelect2 = dialog.querySelector(".ollama-model-select");
-          const ollamaModelInput2 = dialog.querySelector(".ollama-model-input");
-          let ollamaModel = ollamaModelSelect2.value === "custom" ? ollamaModelInput2.value.trim() : ollamaModelSelect2.value;
-          if (!ollamaModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveAiModel(ollamaModel);
-        }
-        this.config.saveAiContent(contentValue);
-        this.config.saveAiProvider(providerValue);
-        this.config.saveAutoLikeSetting(autoLikeCheckbox.checked);
-        const providerName = providerValue === "zhipu" ? "\u667A\u8C31AI" : "Ollama";
-        this.notificationManager.showMessage(`\u{1F916} AI\u559C\u597D: \u5DF2\u5207\u6362\u5230 ${providerName}`);
-        return true;
-      });
-      if (!dialog)
-        return;
-      const providerSelect = dialog.querySelector(".ai-provider-select");
-      const ollamaSection = dialog.querySelector(".ollama-config-section");
-      const zhipuSection = dialog.querySelector(".zhipu-config-section");
-      providerSelect.addEventListener("change", (e) => {
-        const isZhipu = e.target.value === "zhipu";
-        ollamaSection.style.display = isZhipu ? "none" : "block";
-        zhipuSection.style.display = isZhipu ? "block" : "none";
-        if (isZhipu) {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          if (!apiKeyInput.value.trim()) {
-            UIFactory.showZhipuGuideDialog();
-          }
-        }
-      });
-      const ollamaModelSelect = dialog.querySelector(".ollama-model-select");
-      const ollamaModelInput = dialog.querySelector(".ollama-model-input");
-      ollamaModelSelect.addEventListener("change", (e) => {
-        ollamaModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          ollamaModelInput.value = "";
-      });
-      const zhipuModelSelect = dialog.querySelector(".zhipu-model-select");
-      const zhipuModelInput = dialog.querySelector(".zhipu-model-input");
-      zhipuModelSelect.addEventListener("change", (e) => {
-        zhipuModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          zhipuModelInput.value = "";
-      });
-      const guideTrigger = dialog.querySelector(".zhipu-guide-trigger");
-      if (guideTrigger) {
-        guideTrigger.addEventListener("click", (e) => {
-          e.stopPropagation();
-          UIFactory.showZhipuGuideDialog();
-        });
-      }
-      dialog.querySelector(".auto-like-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
+      showAIProviderDialog(this, UIFactory);
     }
     showKeywordDialog() {
       const blockConfig = this.config.get("blockKeywords");
+      const scopeLabels = { name: "\u540D\u79F0", desc: "\u7B80\u4ECB", tags: "\u6807\u7B7E" };
+      const globalScopes = {
+        name: blockConfig.blockName,
+        desc: blockConfig.blockDesc,
+        tags: blockConfig.blockTags
+      };
       const keywords = blockConfig.keywords;
       let tempKeywords = [...keywords];
       let tempKeywordScopes = Object.fromEntries(tempKeywords.map((keyword) => [
@@ -2314,48 +2906,6 @@
         this.config.normalizeKeywordScopes(blockConfig.keywordScopes[keyword])
       ]));
       const createDefaultKeywordScopes = () => this.config.getDefaultKeywordScopes();
-      const normalizeImportedEntries = (entries) => {
-        const normalized = [];
-        const seen = /* @__PURE__ */ new Set();
-        entries.forEach((entry) => {
-          var _a;
-          const keyword = typeof entry === "string" ? entry.trim() : String((_a = entry == null ? void 0 : entry.keyword) != null ? _a : "").trim();
-          const scopes = typeof entry === "string" ? createDefaultKeywordScopes() : this.config.normalizeKeywordScopes(entry == null ? void 0 : entry.scopes);
-          if (keyword && !seen.has(keyword)) {
-            seen.add(keyword);
-            normalized.push({ keyword, scopes });
-          }
-        });
-        return normalized;
-      };
-      const mergeImportedEntries = (entries) => {
-        const imported = normalizeImportedEntries(entries);
-        if (!imported.length) {
-          return false;
-        }
-        imported.forEach(({ keyword, scopes }) => {
-          if (!Object.prototype.hasOwnProperty.call(tempKeywordScopes, keyword)) {
-            tempKeywordScopes[keyword] = scopes;
-          }
-        });
-        const allKeywords = [.../* @__PURE__ */ new Set([...tempKeywords, ...imported.map((item) => item.keyword)])];
-        tempKeywords.splice(0, tempKeywords.length, ...allKeywords);
-        return true;
-      };
-      const parseImportedContent = (content2, fileName) => {
-        if (/\.json$/i.test(fileName)) {
-          try {
-            const parsed = JSON.parse(content2);
-            if ((parsed == null ? void 0 : parsed.type) === "douyin-enhancer-keywords" && parsed.version === 1 && Array.isArray(parsed.keywords)) {
-              return parsed.keywords;
-            }
-          } catch (error) {
-            return null;
-          }
-          return null;
-        }
-        return content2.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
-      };
       const updateList = () => {
         const container = document.querySelector(".keyword-list");
         if (!container)
@@ -2369,29 +2919,20 @@
                                 <button data-index="${index}" class="delete-keyword" style="padding: 5px 10px; background: #ff4757;
                                         color: white; border: none; border-radius: 4px; cursor: pointer;">\u5220\u9664</button>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 14px; margin-top: 8px;
+                            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
                                    padding-left: 2px; color: rgba(255, 255, 255, 0.78); font-size: 12px;">
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="name"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].name ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u540D\u79F0
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="desc"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].desc ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u7B80\u4ECB
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="tags"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].tags ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u6807\u7B7E
-                                </label>
+                                ${Object.entries(scopeLabels).map(([scope, label]) => `
+                                    <label style="display: inline-flex; align-items: center;
+                                           ${globalScopes[scope] ? "cursor: pointer;" : "opacity: 0.6; cursor: not-allowed;"}">
+                                        <input type="checkbox" data-index="${index}" data-scope="${scope}"
+                                               class="keyword-scope-checkbox" ${tempKeywordScopes[keyword][scope] ? "checked" : ""}
+                                               ${globalScopes[scope] ? "" : "disabled"} style="margin-right: 4px;">
+                                        ${label}${globalScopes[scope] ? "" : "\uFF08\u5168\u5C40\u5DF2\u5173\u95ED\uFF09"}
+                                    </label>
+                                `).join("")}
                             </div>
                         </div>
-                    `).join("");
+                    `).reverse().join("");
         container.onclick = (e) => {
           if (e.target.classList.contains("delete-keyword")) {
             e.stopPropagation();
@@ -2414,11 +2955,9 @@
         };
       };
       const pressREnabled = this.config.get("blockKeywords").pressR;
-      const blockNameEnabled = this.config.get("blockKeywords").blockName;
-      const blockDescEnabled = this.config.get("blockKeywords").blockDesc;
-      const blockTagsEnabled = this.config.get("blockKeywords").blockTags;
       const blockAIGeneratedEnabled = this.config.get("blockKeywords").blockAIGenerated;
       const blockAIContainedEnabled = this.config.get("blockKeywords").blockAIContained;
+      const blockShoppingEnabled = this.config.get("blockKeywords").blockShopping;
       const blockAIDeclaredEnabled = this.config.get("blockKeywords").blockAIDeclared;
       const blockPersonalOpinionEnabled = this.config.get("blockKeywords").blockPersonalOpinion;
       const blockFictionalEnabled = this.config.get("blockKeywords").blockFictional;
@@ -2470,25 +3009,27 @@
                                style="margin-right: 8px; transform: scale(1.2);">
                         \u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9
                     </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-shopping-checkbox" ${blockShoppingEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u8D2D\u7269\u6807\u7B7E
+                    </label>
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4\uFF1A</div>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-name-checkbox" ${blockNameEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u540D\u79F0\uFF08\u8D26\u53F7\u6635\u79F0\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-desc-checkbox" ${blockDescEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u7B80\u4ECB\uFF08\u89C6\u9891\u63CF\u8FF0\u6587\u6848\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="block-tags-checkbox" ${blockTagsEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u6807\u7B7E\uFF08#\u8BDD\u9898\u6807\u7B7E\uFF09
-                    </label>
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5168\u5C40\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px 14px; color: white; font-size: 13px;">
+                        ${Object.entries(scopeLabels).map(([scope, label]) => `
+                            <label style="display: inline-flex; align-items: center; cursor: pointer;">
+                                <input type="checkbox" class="global-keyword-scope-checkbox" data-scope="${scope}"
+                                       ${globalScopes[scope] ? "checked" : ""} style="margin-right: 4px;">
+                                ${label}
+                            </label>
+                        `).join("")}
+                    </div>
+                    <div style="margin-top: 8px; color: rgba(255, 255, 255, 0.7); font-size: 12px;">
+                        \u5173\u95ED\u67D0\u4E2A\u8303\u56F4\u540E\uFF0C\u6240\u6709\u5173\u952E\u5B57\u5728\u8BE5\u8303\u56F4\u5185\u6682\u505C\u68C0\u6D4B\uFF0C\u539F\u6709\u52FE\u9009\u4F1A\u4FDD\u7559\u3002
+                    </div>
                 </div>
 
                 <div style="display: flex; gap: 10px; margin-bottom: 10px;">
@@ -2499,35 +3040,24 @@
                             color: white; border: none; border-radius: 4px; cursor: pointer;">\u6DFB\u52A0</button>
                 </div>
 
-                <div style="display: flex; gap: 10px; margin-bottom: 10px;">
-                    <button class="import-keywords" style="flex: 1; padding: 8px 12px; background: rgba(52, 152, 219, 0.8);
-                            color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
-                        \u{1F4C1} \u5BFC\u5165\u5173\u952E\u5B57
-                    </button>
-                    <button class="export-keywords" style="flex: 1; padding: 8px 12px; background: rgba(155, 89, 182, 0.8);
-                            color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;">
-                        \u{1F4BE} \u5BFC\u51FA\u5173\u952E\u5B57
-                    </button>
-                </div>
                 <div class="keyword-list" style="margin-bottom: 15px; max-height: 200px; overflow-y: auto;"></div>
             `;
       const dialog = UIFactory.createDialog("keyword-setting-dialog", "\u5185\u5BB9\u5C4F\u853D\u8BBE\u7F6E", content, () => {
         const pressRCheckbox = dialog.querySelector(".press-r-checkbox");
-        const blockNameCheckbox = dialog.querySelector(".block-name-checkbox");
-        const blockDescCheckbox = dialog.querySelector(".block-desc-checkbox");
-        const blockTagsCheckbox = dialog.querySelector(".block-tags-checkbox");
         const blockAIGeneratedCheckbox = dialog.querySelector(".block-ai-generated-checkbox");
         const blockAIContainedCheckbox = dialog.querySelector(".block-ai-contained-checkbox");
+        const blockShoppingCheckbox = dialog.querySelector(".block-shopping-checkbox");
         const blockAIDeclaredCheckbox = dialog.querySelector(".block-ai-declared-checkbox");
         const blockPersonalOpinionCheckbox = dialog.querySelector(".block-personal-opinion-checkbox");
         const blockFictionalCheckbox = dialog.querySelector(".block-fictional-checkbox");
         this.config.saveKeywords(tempKeywords, tempKeywordScopes);
+        this.config.saveBlockNameSetting(globalScopes.name);
+        this.config.saveBlockDescSetting(globalScopes.desc);
+        this.config.saveBlockTagsSetting(globalScopes.tags);
         this.config.savePressRSetting(pressRCheckbox.checked);
-        this.config.saveBlockNameSetting(blockNameCheckbox.checked);
-        this.config.saveBlockDescSetting(blockDescCheckbox.checked);
-        this.config.saveBlockTagsSetting(blockTagsCheckbox.checked);
         this.config.saveBlockAIGeneratedSetting(blockAIGeneratedCheckbox.checked);
         this.config.saveBlockAIContainedSetting(blockAIContainedCheckbox.checked);
+        this.config.saveBlockShoppingSetting(blockShoppingCheckbox.checked);
         this.config.saveBlockAIDeclaredSetting(blockAIDeclaredCheckbox.checked);
         this.config.saveBlockPersonalOpinionSetting(blockPersonalOpinionCheckbox.checked);
         this.config.saveBlockFictionalSetting(blockFictionalCheckbox.checked);
@@ -2537,6 +3067,13 @@
       dialog.style.maxHeight = "85vh";
       dialog.style.overflowY = "auto";
       dialog.style.boxSizing = "border-box";
+      for (const checkbox of dialog.querySelectorAll(".global-keyword-scope-checkbox")) {
+        checkbox.addEventListener("click", (e) => e.stopPropagation());
+        checkbox.addEventListener("change", () => {
+          globalScopes[checkbox.dataset.scope] = checkbox.checked;
+          updateList();
+        });
+      }
       const addKeyword = () => {
         const input = dialog.querySelector(".keyword-input");
         const keyword = input.value.trim();
@@ -2544,6 +3081,7 @@
           tempKeywords.push(keyword);
           tempKeywordScopes[keyword] = createDefaultKeywordScopes();
           updateList();
+          dialog.querySelector(".keyword-list").scrollTop = 0;
           input.value = "";
         }
       };
@@ -2563,15 +3101,6 @@
       dialog.querySelector(".press-r-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
       });
-      dialog.querySelector(".block-name-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-desc-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-tags-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
       dialog.querySelector(".block-ai-generated-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
       });
@@ -2586,60 +3115,6 @@
       });
       dialog.querySelector(".block-fictional-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
-      });
-      const exportKeywords = () => {
-        const content2 = JSON.stringify({
-          type: "douyin-enhancer-keywords",
-          version: 1,
-          keywords: tempKeywords.map((keyword) => ({
-            keyword,
-            scopes: tempKeywordScopes[keyword] || createDefaultKeywordScopes()
-          }))
-        }, null, 2);
-        const blob = new Blob([content2], { type: "application/json;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `\u6296\u97F3\u5C4F\u853D\u5173\u952E\u5B57_${(/* @__PURE__ */ new Date()).toISOString().split("T")[0]}.json`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        this.notificationManager.showMessage("\u{1F4BE} \u5185\u5BB9\u5C4F\u853D: \u5173\u952E\u5B57\u5DF2\u5BFC\u51FA");
-      };
-      dialog.querySelector(".export-keywords").addEventListener("click", (e) => {
-        e.stopPropagation();
-        exportKeywords();
-      });
-      const importKeywords = () => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json,.txt";
-        input.addEventListener("change", (e) => {
-          const file = e.target.files[0];
-          if (file) {
-            const reader = new FileReader();
-            reader.onload = (e2) => {
-              const content2 = e2.target.result;
-              const entries = parseImportedContent(content2, file.name);
-              if (entries && mergeImportedEntries(entries)) {
-                updateList();
-                this.notificationManager.showMessage("\u{1F4C1} \u5185\u5BB9\u5C4F\u853D: \u5173\u952E\u5B57\u5BFC\u5165\u6210\u529F");
-              } else {
-                alert("\u6587\u4EF6\u5185\u5BB9\u4E3A\u7A7A\u6216\u683C\u5F0F\u4E0D\u6B63\u786E\uFF01");
-              }
-            };
-            reader.onerror = () => {
-              alert("\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25\uFF01");
-            };
-            reader.readAsText(file, "utf-8");
-          }
-        });
-        input.click();
-      };
-      dialog.querySelector(".import-keywords").addEventListener("click", (e) => {
-        e.stopPropagation();
-        importKeywords();
       });
       updateList();
     }
@@ -2685,7 +3160,6 @@
     constructor(videoController, config) {
       this.videoController = videoController;
       this.config = config;
-      this.API_URL = "http://localhost:11434/api/generate";
       this.checkSchedule = [0, 1e3, 2500, 4e3, 6e3, 8e3];
       this.requestEpoch = 0;
       this.reset();
@@ -2717,15 +3191,16 @@
       this.isProcessing = true;
       const epoch = this.requestEpoch;
       const videoKey = this.videoController.getCurrentVideoKey();
+      const provider = this.config.getAiProvider();
       try {
-        const base64Image = await this.captureFrame(videoEl, container);
+        const imageUrl = await this.captureFrame(videoEl, container);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
-        if (!base64Image) {
+        if (!imageUrl) {
           console.log("\u3010AI\u68C0\u6D4B\u3011\u622A\u56FE\u4E3A\u7A7A\uFF0C\u7B49\u5F85\u4E0B\u4E00\u8F6E\u91CD\u8BD5");
           return;
         }
-        const aiResponse = await this.callAI(base64Image);
+        const aiResponse = await classifyImage(provider, this.config.get("aiPreference").content, imageUrl);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         this.handleResponse(aiResponse);
@@ -2734,8 +3209,7 @@
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         console.error("AI\u5224\u65AD\u529F\u80FD\u51FA\u9519:", error);
-        const provider = this.config.get("aiPreference").provider;
-        UIFactory.showErrorDialog(provider, this.extractErrorDetails(provider, error));
+        UIFactory.showErrorDialog(provider.name, error);
         this.config.setEnabled("aiPreference", false);
         UIManager.updateToggleButtons("ai-preference-button", false);
         this.stopChecking = true;
@@ -2767,7 +3241,7 @@
       canvas.height = targetHeight;
       const ctx = canvas.getContext("2d");
       ctx.drawImage(videoEl, 0, 0, targetWidth, targetHeight);
-      return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+      return canvas.toDataURL("image/jpeg", 0.8);
     }
     async captureImageFrame(videoEl, container = null) {
       var _a;
@@ -2799,7 +3273,7 @@
         canvas.width = targetWidth;
         canvas.height = targetHeight;
         canvas.getContext("2d").drawImage(img, 0, 0, targetWidth, targetHeight);
-        return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+        return canvas.toDataURL("image/jpeg", 0.8);
       } catch (e) {
         console.log("\u3010AI\u68C0\u6D4B\u3011\u56FE\u96C6\u622A\u56FE\u5931\u8D25:", e.message);
         return null;
@@ -2813,98 +3287,6 @@
         img.onerror = () => reject(new Error("\u56FE\u7247\u52A0\u8F7D\u5931\u8D25(\u53EF\u80FDCORS\u53D7\u9650)"));
         img.src = url;
       });
-    }
-    // 根据服务商选择调用方式
-    async callAI(base64Image) {
-      const provider = this.config.get("aiPreference").provider;
-      if (provider === "zhipu") {
-        return await this.callZhipuAI(base64Image);
-      } else {
-        return await this.callOllamaAI(base64Image);
-      }
-    }
-    // Ollama 本地 API 调用
-    async callOllamaAI(base64Image) {
-      var _a;
-      const content = this.config.get("aiPreference").content;
-      const model = this.config.get("aiPreference").model;
-      const response = await fetch(this.API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          prompt: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26`,
-          images: [base64Image],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        throw new Error(`Ollama\u8BF7\u6C42\u5931\u8D25: ${response.status}`);
-      }
-      const result = await response.json();
-      return (_a = result.response) == null ? void 0 : _a.trim();
-    }
-    // 智谱 API 调用
-    async callZhipuAI(base64Image) {
-      var _a, _b, _c, _d;
-      const content = this.config.get("aiPreference").content;
-      const zhipuModel = this.config.get("aiPreference").zhipuModel;
-      const apiKey = this.config.get("aiPreference").zhipuApiKey;
-      if (!apiKey) {
-        throw new Error("\u667A\u8C31 API Key \u672A\u914D\u7F6E");
-      }
-      const response = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: zhipuModel,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
-              { type: "image_url", image_url: { url: base64Image } }
-            ]
-          }],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        const errorText = await response.text();
-        let errorData = null;
-        try {
-          errorData = JSON.parse(errorText);
-        } catch (_) {
-          errorData = null;
-        }
-        const apiError = errorData == null ? void 0 : errorData.error;
-        const error = new Error(`\u667A\u8C31\u8BF7\u6C42\u5931\u8D25: ${response.status}${(apiError == null ? void 0 : apiError.code) ? ` (${apiError.code})` : ""} - ${(apiError == null ? void 0 : apiError.message) || errorText}`);
-        error.provider = "zhipu";
-        error.status = response.status;
-        error.apiCode = (apiError == null ? void 0 : apiError.code) || "";
-        error.apiMessage = (apiError == null ? void 0 : apiError.message) || "";
-        error.rawResponse = errorText;
-        throw error;
-      }
-      const result = await response.json();
-      let answer = ((_d = (_c = (_b = (_a = result.choices) == null ? void 0 : _a[0]) == null ? void 0 : _b.message) == null ? void 0 : _c.content) == null ? void 0 : _d.trim()) || "";
-      answer = answer.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-      return answer;
-    }
-    extractErrorDetails(provider, error) {
-      if (provider === "zhipu") {
-        return {
-          status: (error == null ? void 0 : error.status) || "",
-          code: (error == null ? void 0 : error.apiCode) || "",
-          message: (error == null ? void 0 : error.apiMessage) || (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF",
-          rawResponse: (error == null ? void 0 : error.rawResponse) || ""
-        };
-      }
-      return {
-        message: (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF"
-      };
     }
     handleResponse(aiResponse) {
       const content = this.config.get("aiPreference").content;
@@ -2941,7 +3323,8 @@
     { key: "blockFictional", text: "\u865A\u6784\u6F14\u7ECE\uFF0C\u4EC5\u4F9B\u5A31\u4E50", reason: "\u865A\u6784\u6F14\u7ECE\u5185\u5BB9" },
     { key: "blockAIGenerated", text: "\u7591\u4F3C\u4F7F\u7528\u4E86AI\u751F\u6210\u6280\u672F\uFF0C\u8BF7\u8C28\u614E\u7504\u522B", reason: "\u7591\u4F3C AI \u751F\u6210\u5185\u5BB9" },
     { key: "blockAIContained", text: "\u4F5C\u54C1\u542BAI\u751F\u6210\u5185\u5BB9", reason: "\u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9" },
-    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" }
+    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" },
+    { key: "blockShopping", selector: SELECTORS.shoppingAnchor, reason: "\u8D2D\u7269\u6807\u7B7E" }
   ];
   var VideoDetectionStrategies = class {
     constructor(config, videoController, notificationManager, statsTracker = null) {
@@ -2965,7 +3348,7 @@
       if (!OFFICIAL_CONTENT_RULES.some((rule) => blockConfig[rule.key]))
         return false;
       const labels = Array.from(container.querySelectorAll(SELECTORS.officialContentIndicator)).map((element) => element.textContent.replace(/\s+/g, "").replace(/^作者声明：/, ""));
-      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && labels.includes(rule.text));
+      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && (rule.selector ? container.querySelector(rule.selector) : labels.includes(rule.text)));
       if (!matchedRule)
         return false;
       this.officialContentHandled = true;
@@ -3004,9 +3387,9 @@
       let matchType = "";
       if (blockName && !matchedKeyword) {
         const accountEl = container.querySelector(SELECTORS.accountName);
-        const accountName = accountEl == null ? void 0 : accountEl.textContent.trim();
+        const accountName = accountEl == null ? void 0 : accountEl.textContent.trim().toLowerCase();
         if (accountName) {
-          matchedKeyword = keywords.find((kw) => accountName.includes(kw) && this.config.isKeywordScopeEnabled(kw, "name"));
+          matchedKeyword = keywords.find((kw) => accountName.includes(kw.toLowerCase()) && this.config.isKeywordScopeEnabled(kw, "name"));
           if (matchedKeyword)
             matchType = "\u540D\u79F0";
         }
@@ -3014,9 +3397,9 @@
       if (blockDesc && !matchedKeyword) {
         const descEl = container.querySelector(SELECTORS.videoDesc);
         if (descEl) {
-          const descText = descEl.textContent.replace(/#\S+/g, "").trim();
+          const descText = descEl.textContent.replace(/#\S+/g, "").trim().toLowerCase();
           if (descText) {
-            matchedKeyword = keywords.find((kw) => descText.includes(kw) && this.config.isKeywordScopeEnabled(kw, "desc"));
+            matchedKeyword = keywords.find((kw) => descText.includes(kw.toLowerCase()) && this.config.isKeywordScopeEnabled(kw, "desc"));
             if (matchedKeyword)
               matchType = "\u7B80\u4ECB";
           }
@@ -3026,9 +3409,9 @@
         const descEl = container.querySelector(SELECTORS.videoDesc);
         if (descEl) {
           const tags = descEl.textContent.match(/#\S+/g) || [];
-          const tagsText = tags.join(" ");
+          const tagsText = tags.join(" ").toLowerCase();
           if (tagsText) {
-            matchedKeyword = keywords.find((kw) => tagsText.includes(kw) && this.config.isKeywordScopeEnabled(kw, "tags"));
+            matchedKeyword = keywords.find((kw) => tagsText.includes(kw.toLowerCase()) && this.config.isKeywordScopeEnabled(kw, "tags"));
             if (matchedKeyword)
               matchType = "\u6807\u7B7E";
           }
@@ -3100,17 +3483,22 @@
     constructor() {
       this.notificationManager = new NotificationManager();
       this.config = new ConfigManager();
-      this.statsStore = new StatsStore();
-      this.statsTracker = new StatsTracker(this.statsStore);
+      this.statsStore = new StatsStore({ directory: scriptData });
+      this.statsTracker = new StatsTracker(this.statsStore, {
+        flushIntervalMs: scriptData.active ? 1e4 : 2e3
+      });
+      scriptData.beforeConnect = () => this.statsTracker.flush();
       this.videoController = new VideoController(this.notificationManager, this.statsTracker);
       this.uiManager = new UIManager(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.aiDetector = new AIDetector(this.videoController, this.config);
+      this.uiManager.onAiSettingsSaved = () => this.aiDetector.reset();
       this.strategies = new VideoDetectionStrategies(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.lastVideoUrl = "";
       this.videoStartTime = 0;
       this.speedModeSkipped = false;
       this.lastSkippedLiveUrl = "";
       this.isCurrentlySkipping = false;
+      this.currentLiveContainer = null;
       this.currentSpeedDuration = null;
       this.currentSpeedMode = this.config.get("speedMode").mode;
       this.lastTickTime = Date.now();
@@ -3121,6 +3509,11 @@
       this.injectStyles();
       this.statsTracker.init().catch((err) => {
         console.error("\u7EDF\u8BA1\u6A21\u5757\u521D\u59CB\u5316\u5931\u8D25:", err);
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          this.statsTracker.flush().catch((err) => console.error("\u7EDF\u8BA1\u4FDD\u5B58\u5931\u8D25:", err));
+        }
       });
       document.addEventListener("keydown", (e) => {
         if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) {
@@ -3688,8 +4081,13 @@
       const innermostElements = elementsWithText.filter((el) => {
         return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
       });
-      const isLive = innermostElements.some((el) => isElementInViewport(el));
-      if (isLive) {
+      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard));
+      const liveContainer = getBestVisibleElement(liveContainers);
+      if (liveContainer) {
+        if (liveContainer !== this.currentLiveContainer) {
+          this.currentLiveContainer = liveContainer;
+          this.isCurrentlySkipping = false;
+        }
         this.lastVideoUrl = "\u76F4\u64AD";
         if (this.config.isEnabled("skipLive")) {
           if (!this.isCurrentlySkipping) {
@@ -3697,9 +4095,12 @@
             this.statsTracker.inc("skipLiveCount", 1);
             this.isCurrentlySkipping = true;
           }
+        } else if (!this.isCurrentlySkipping && this.strategies.checkAd(liveContainer)) {
+          this.isCurrentlySkipping = true;
         }
         return;
       }
+      this.currentLiveContainer = null;
       this.isCurrentlySkipping = false;
       const activeContainers = document.querySelectorAll(SELECTORS.activeVideo);
       const activeContainer = getBestVisibleElement(activeContainers);
@@ -3869,7 +4270,6 @@
   ];
   var QUALITY_PLUGIN_SELECTOR = ".QualitySwitchNewPlugin";
   var QUALITY_TRIGGER_SELECTOR = '[data-e2e="quality"]';
-  var PURIFICATION_KEY = "douyin-enhancer-live-defaults";
   var PURIFICATION_OPTIONS = [
     { key: "danmaku", label: "\u5F39\u5E55\u5F00\u5173" },
     { key: "giftDanmaku", label: "\u9001\u793C\u4FE1\u606F", nativeLabel: "\u9001\u793C\u4FE1\u606F" },
@@ -3892,7 +4292,7 @@
         giftDanmaku: true,
         lotteryDanmaku: true,
         giftEffects: true,
-        ...JSON.parse(localStorage.getItem(PURIFICATION_KEY) || "{}")
+        ...JSON.parse(settingsStorage.getItem(LIVE_DEFAULTS_KEY) || "{}")
       };
       this.roomKey = "";
       this.appliedDefaults = /* @__PURE__ */ new Set();
@@ -4192,12 +4592,13 @@
       container.className = "dy-live-purification";
       container.tabIndex = 0;
       container.innerHTML = `<span>\u76F4\u64AD\u51C0\u5316</span><div class="dy-live-purification-panel"><strong>\u76F4\u64AD\u51C0\u5316</strong>${PURIFICATION_OPTIONS.map((option) => `<label>${option.label}<input type="checkbox" role="switch" data-key="${option.key}" aria-label="${option.label}"></label>`).join("")}<p>\u8FD9\u91CC\u53EA\u5F71\u54CD\u6BCF\u6B21\u8FDB\u5165\u76F4\u64AD\u95F4\u65F6\u7684\u9ED8\u8BA4\u503C\uFF0C\u4E0D\u5F71\u54CD\u540E\u7EED\u6B63\u5E38\u5F00\u5173\u76F8\u5173\u9009\u9879\u3002</p></div>`;
+      container.querySelector(".dy-live-purification-panel").prepend(scriptData.createControls());
       PURIFICATION_OPTIONS.forEach((option) => {
         const input = container.querySelector(`[data-key="${option.key}"]`);
         input.checked = option.inverted ? !this.purificationDefaults[option.key] : this.purificationDefaults[option.key];
         input.addEventListener("change", () => {
           this.purificationDefaults[option.key] = option.inverted ? !input.checked : input.checked;
-          localStorage.setItem(PURIFICATION_KEY, JSON.stringify(this.purificationDefaults));
+          settingsStorage.setItem(LIVE_DEFAULTS_KEY, JSON.stringify(this.purificationDefaults));
         });
       });
       ["pointerdown", "mousedown", "mouseup", "click", "keydown"].forEach((eventName) => {
@@ -4332,8 +4733,8 @@
     }));
   }
   function patchHistoryMethod(methodName) {
-    const original = window.history[methodName];
-    window.history[methodName] = function(...args) {
+    const original = unsafeWindow.history[methodName];
+    unsafeWindow.history[methodName] = function(...args) {
       const result = original.apply(this, args);
       notifyRouteChange();
       return result;
@@ -4342,6 +4743,15 @@
   patchHistoryMethod("pushState");
   patchHistoryMethod("replaceState");
   window.addEventListener("popstate", notifyRouteChange);
-  window.addEventListener("douyin-enhancer-route-change", ensureEnhancerForCurrentRoute);
-  ensureEnhancerForCurrentRoute();
+  void scriptData.restore().then(() => {
+    const initialize = () => {
+      window.addEventListener("douyin-enhancer-route-change", ensureEnhancerForCurrentRoute);
+      ensureEnhancerForCurrentRoute();
+    };
+    if (document.head) {
+      initialize();
+    } else {
+      document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    }
+  });
 })();
