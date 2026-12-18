@@ -126,7 +126,10 @@ function createDownloadBroker(options = {}) {
         return;
       }
 
-      const queue = pending.get(url);
+      // `getURL()` is the URL *after* redirects. Douyin's play links 302 to a CDN host, so
+      // look the request up by the URL that was actually asked for: the chain's first entry.
+      const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [];
+      const queue = pending.get(chain[0]) || pending.get(url);
       const request_ = queue && queue.shift();
       if (!request_) return; // Not ours: leave Chromium's default behaviour alone.
 

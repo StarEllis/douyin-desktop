@@ -211,7 +211,10 @@ function registerIpcHandlers() {
       event.sender.send('gm-download-done', { requestId, state: 'blocked' });
       return;
     }
-    window.webContents.downloadURL(url);
+    // Douyin's video CDN answers 403 without a Referer, and `downloadURL` sends none, so
+    // every parse-video download was interrupted at once. Send the requesting page's URL,
+    // which is what the script asks for anyway (`headers: { Referer: location.href }`).
+    window.webContents.downloadURL(url, { headers: { Referer: event.sender.getURL() } });
   });
   ipcMain.on('gm-download-abort', (_event, payload) => {
     if (!isPlainObject(payload) || typeof payload.requestId !== 'string') return;

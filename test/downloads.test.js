@@ -48,9 +48,11 @@ function fakeSession() {
   return new EventEmitter();
 }
 
-function fakeDownloadItem(url, filename) {
+/** `chain` is the redirect chain; like Chromium, `getURL()` is its last entry. */
+function fakeDownloadItem(url, filename, chain = [url]) {
   const item = new EventEmitter();
   item.getURL = () => url;
+  item.getURLChain = () => chain;
   item.getFilename = () => filename;
   item.getReceivedBytes = () => 512;
   item.getTotalBytes = () => 2048;
@@ -219,6 +221,28 @@ test('a requested download gets the script name, and reports progress and comple
     channel: 'gm-download-done',
     payload: { requestId: 7, state: 'completed', path: expected },
   });
+});
+
+test('a requested download that redirects is still matched to its request', () => {
+  // Douyin's parse-video links (`/aweme/v1/play/?...`) 302 to a CDN host. Chromium's
+  // `getURL()` is the *final* URL, so matching on it alone missed every such download:
+  // no progress, no done, and the toast sat at "下载中..." forever.
+  const broker = createDownloadBroker({ log: silentLog() });
+  const session = fakeSession();
+  broker.attach(session);
+
+  const sender = fakeSender();
+  const requested = 'https://www.douyin.com/aweme/v1/play/?video_id=abc';
+  const cdn = 'https://v26-web.douyinvod.com/abc/video.mp4';
+  broker.request({ url: requested, name: '视频.mp4', requestId: 8, sender });
+
+  const item = fakeDownloadItem(cdn, 'video.mp4', [requested, cdn]);
+  deliver(session, item);
+
+  assert.equal(path.basename(item.savePath), '视频.mp4');
+  item.emit('done', {}, 'completed');
+  assert.equal(sender.sent.at(-1).channel, 'gm-download-done');
+  assert.equal(sender.sent.at(-1).payload.requestId, 8);
 });
 
 test('the queue is per URL, so overlapping downloads keep their own names', () => {
