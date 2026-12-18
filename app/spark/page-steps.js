@@ -267,6 +267,8 @@ async function panelShare(H, { uid, name, dry = false }) {
     return { ok: true, dry: true, how, badge, via: H.via };
   }
   const before = (button.textContent || '').trim();
+  // On success (measured 2026-12-18) a "分享成功" toast appears and this button turns into
+  // "捎句话". Neither is trusted on its own: the chat page confirms by video id afterwards.
   button.click();
   await H.sleep(1500);
   const after = document.contains(button) ? (button.textContent || '').trim() : null;

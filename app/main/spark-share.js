@@ -127,10 +127,12 @@ async function captureFailure(win, runId, label) {
 /**
  * Run once.
  *
- * @param {{ mode: 'send'|'dry'|'sync', targets?: Array<{uid: string, name: string}> }} options
+ * @param {{ mode: 'send'|'dry'|'sync', targets?: Array<{uid: string, name: string}>, skipCheck?: boolean }} options
+ *   `skipCheck` sends even to friends already messaged today - for testing the share path
+ *   by hand (from the main-process inspector); the menu never sets it.
  * @returns {Promise<object>} `{ ok, mode, runId, day, video, results, friends, captcha, error }`
  */
-async function runSparkShare({ mode = 'send', targets = [] } = {}) {
+async function runSparkShare({ mode = 'send', targets = [], skipCheck = false } = {}) {
   if (running) return { ok: false, mode, error: '上一轮还没结束' };
   running = true;
 
@@ -222,10 +224,11 @@ async function runSparkShare({ mode = 'send', targets = [] } = {}) {
       const found = pre.ok && pre.found ? pre.found[t.uid] : null;
       if (found && found.badge) r.spark = parseSparkBadge(found.badge.text, found.badge.icon);
       r.check = found ? todayStatus(found.messages, { me, dayStart, lastAt: found.lastAt }) : 'not-in-list';
-      if (r.check === 'sent') r.status = 'manual';
+      if (r.check === 'sent' && !skipCheck) r.status = 'manual';
     }
     trace(pre.ok ? 'info' : 'warn', 'check', {
       ok: pre.ok,
+      skipCheck,
       error: pre.error,
       ms: pre.ms,
       checks: [...results.values()].map((r) => `${r.name}:${r.check}`),
