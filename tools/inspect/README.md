@@ -57,6 +57,12 @@ node tools/inspect/black-screen-probe.js --port=9222
 | `measure-dialog-close.js` | 测量自动关闭耗时，回归用 |
 | `throttle-probe.js` | 计时器频率与 `visibilityState`，用于排除"被节流" |
 
+## 续火花
+
+| 脚本 | 用途 |
+| --- | --- |
+| `spark-share-probe.js` | 在一个**不挂 preload** 的弹窗里（`--open=<抖音地址>`，与隐藏窗口看到的页面一致）跑 `app/spark/page-steps.js` 的任一步：`chatScan`、`feedPick`、`openPanel`、`panelRows`、`panelShare`（**必须带 `"dry":true`**）、`outline`。输出里的 `via` 是每个元素命中了第几个候选选择器。`--close` 关掉弹窗 |
+
 ## 播放器
 
 | 脚本 | 用途 |

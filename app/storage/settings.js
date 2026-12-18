@@ -14,7 +14,8 @@ const path = require('node:path');
 const { SETTINGS_PATH } = require('../platform/constants');
 const log = require('../diagnostics/logger');
 
-const DEFAULTS = { scriptEnabled: true, playerProbe: false, experienceEnhancerEnabled: false };
+// `sparkShare` is the daily spark share's state; spark/schedule.js normalises whatever is here.
+const DEFAULTS = { scriptEnabled: true, playerProbe: false, experienceEnhancerEnabled: false, sparkShare: null };
 
 function readSettings() {
   try {

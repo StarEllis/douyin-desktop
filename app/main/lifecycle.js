@@ -19,6 +19,7 @@ const { createWindow, getMainWindow } = require('./window');
 const { titleFor } = require('./title-state');
 const { userscriptStore } = require('../storage/userscript-store');
 const { applyMediaCacheSwitches } = require('../platform/media-cache');
+const { startSparkScheduler } = require('./spark-scheduler');
 const {
   ANTI_CRAWL_COOKIE_REMOVAL,
   isAntiCrawlCookieRemovalOn,
@@ -213,6 +214,10 @@ async function start() {
     totalMs: Math.round(process.uptime() * 1000),
     windowMs: Math.round(process.uptime() * 1000) - MODULE_LOAD_MS,
   });
+
+  // The daily spark share (续火花 menu). Off until the user enables it; a run missed while
+  // the app was closed is caught up shortly after this.
+  startSparkScheduler();
 }
 
 /**

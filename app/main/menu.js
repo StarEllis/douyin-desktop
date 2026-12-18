@@ -36,6 +36,9 @@ const {
 const { exportUserscriptConfig, importUserscriptConfig } = require('./userscript-config');
 const { applyPreset } = require('./presets');
 const { loadPresets } = require('../storage/presets');
+const { runSparkNow, setSparkChangeListener, startSparkCheck, statusLines, readState: readSparkState, updateState: updateSparkState } = require('./spark-scheduler');
+const { WINDOWS, windowLabel } = require('../spark/schedule');
+const { formatSpark } = require('../spark/panel');
 
 function invokeUserscriptCommand(command) {
   const window = getMainWindow();
@@ -176,6 +179,61 @@ function buildToolSubmenu() {
   ];
 }
 
+/**
+ * 续火花 ▸ …
+ *
+ * Everything the daily share needs is here, because there is no settings window: the
+ * switch, the send window (Beijing times, local times alongside), the friends to send to,
+ * manual runs, and a few disabled lines saying where today stands.
+ */
+function buildSparkSubmenu() {
+  const state = readSparkState();
+  const now = Date.now();
+  const friendItems = state.friends.map((f) => ({
+    label: `${f.name}${f.spark ? `  ${formatSpark(f.spark)}` : ''}${f.missing ? '（上次同步没看到）' : ''}`,
+    type: 'checkbox',
+    checked: f.selected,
+    click: (item) => {
+      updateSparkState((s) => ({ ...s, friends: s.friends.map((x) => (x.uid === f.uid ? { ...x, selected: item.checked } : x)) }));
+    },
+  }));
+  if (!friendItems.length) friendItems.push({ label: '还没有好友列表，先点下面的「同步」', enabled: false });
+  friendItems.push({ type: 'separator' });
+  friendItems.push({ label: '从私信列表同步火花好友', click: () => { runSparkNow('sync'); } });
+
+  const windowItems = Object.keys(WINDOWS).map((id) => ({
+    label: windowLabel(id, now),
+    type: 'radio',
+    checked: state.window === id,
+    click: () => {
+      // A new window means a new plan for today; the scheduler re-rolls it on its next check.
+      updateSparkState((s) => ({ ...s, window: id }));
+      startSparkCheck();
+    },
+  }));
+
+  return [
+    {
+      label: '启用每日分享续火花',
+      type: 'checkbox',
+      checked: state.enabled,
+      click: (item) => {
+        updateSparkState((s) => ({ ...s, enabled: item.checked }));
+        startSparkCheck();
+      },
+    },
+    { label: '发送时间段（北京时间）', submenu: windowItems },
+    { label: '好友', submenu: friendItems },
+    { type: 'separator' },
+    { label: '立即执行一次', click: () => { runSparkNow('send'); } },
+    { label: '试运行（显示窗口，不点分享）', click: () => { runSparkNow('dry'); } },
+    { type: 'separator' },
+    ...statusLines(now).map((line) => ({ label: line, enabled: false })),
+    { type: 'separator' },
+    { label: '打开运行日志', click: () => { shell.openPath(log.path).catch(() => {}); } },
+  ];
+}
+
 function buildHelpSubmenu() {
   return [
     {
@@ -224,6 +282,7 @@ function buildMenu() {
         { label: '脚本主页与更新说明', click: () => openExternalSafely('https://greasyfork.org/zh-CN/scripts/539942') },
       ],
     },
+    { label: '续火花', submenu: buildSparkSubmenu() },
     {
       label: '视图',
       submenu: [
@@ -244,5 +303,6 @@ function buildMenu() {
 // Hand the builder to the registry so anything that changes the command list can ask for
 // a rebuild without importing this module.
 setMenuBuilder(buildMenu);
+setSparkChangeListener(buildMenu);
 
 module.exports = { buildMenu };

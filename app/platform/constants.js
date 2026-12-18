@@ -20,6 +20,8 @@ const USER_DATA = app.getPath('userData');
 const SETTINGS_PATH = path.join(USER_DATA, 'settings.json');
 const USERSCRIPT_CONFIG_PATH = path.join(USER_DATA, 'userscript-config.json');
 const LOG_DIR = path.join(USER_DATA, 'logs');
+const SPARK_HISTORY_PATH = path.join(USER_DATA, 'spark-history.json');
+const SPARK_CAPTURE_DIR = path.join(LOG_DIR, 'spark');
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'douyin-icon.png');
 
 module.exports = {
@@ -30,6 +32,8 @@ module.exports = {
   SCRIPT_NAME,
   SCRIPT_VERSION,
   SETTINGS_PATH,
+  SPARK_CAPTURE_DIR,
+  SPARK_HISTORY_PATH,
   USER_DATA,
   USERSCRIPT_CONFIG_PATH,
 };
