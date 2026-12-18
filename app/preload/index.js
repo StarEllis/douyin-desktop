@@ -36,6 +36,15 @@ const frameId = `frame-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 // main/window.js, where there is no dialog to watch and a 400 ms poll would be pure cost.
 if (isTopFrame && isDouyin) {
   whenDocumentElementAvailable(() => {
+    // The side card's tab row (AI / TA的作品 / 评论 / 相关推荐) wraps when the card is narrow,
+    // and the wrapped tab lands on top of the comment header's "大家都在搜" link, swallowing
+    // its clicks. Keep the row on one line and let it scroll instead.
+    const sideTabsFix = document.createElement('style');
+    sideTabsFix.textContent =
+      '#videoSideCard .semi-tabs-bar-top{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}' +
+      '#videoSideCard .semi-tabs-bar-top>.semi-tabs-tab{flex-shrink:0}';
+    document.documentElement.appendChild(sideTabsFix);
+
     installStuckDialogWatch({
       onRecovered: (info) => {
         console.warn(`[抖音] 已关闭卡住的弹窗（${info.via}，卡住 ${Math.round(info.stuckMs / 1000)} 秒）`);
