@@ -66,6 +66,8 @@ function injectExperienceEnhancer({ isTopFrame, hostname }) {
       || hostname.toLowerCase() === 'lf-zt.douyin.com') return false;
   const run = () => {
     try {
+      // The script reads this at load. gm-api.js provides it, but only when 抖音优化 is on.
+      window.unsafeWindow = window;
       evaluateBundled(EXPERIENCE_ENHANCER);
       console.info('[抖音] 网页抖音体验增强 6.3 已加载');
     } catch (error) {
