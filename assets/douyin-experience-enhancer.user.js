@@ -2569,68 +2569,73 @@
       }
       const dialog = document.createElement("div");
       dialog.className = "stats-dialog";
+      // LOCAL PATCH: the panel's layout from here to renderMonthlyBars is ours, not the script's.
       dialog.style.cssText = `
                 position: fixed;
                 top: 50%;
                 left: 50%;
                 transform: translate(-50%, -50%);
-                background: rgba(0, 0, 0, 0.95);
-                border: 1px solid rgba(255, 255, 255, 0.2);
-                border-radius: 10px;
+                background: #131417;
+                border: 1px solid #3a3e47;
+                border-radius: 12px;
                 z-index: 10002;
+                box-sizing: border-box;
                 width: min(900px, 80vw);
                 max-height: 86vh;
                 overflow: auto;
-                padding: 20px;
-                color: white;
-                font-size: 13px;
+                padding: 24px;
+                color: #f3f4f6;
+                color-scheme: dark;
+                font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+                font-size: 14px;
+                line-height: 1.4;
             `;
+      const card = "box-sizing: border-box; min-width: 0; background: #1d2025; border-radius: 8px; padding: 16px; display: flex; flex-direction: column;";
+      const swatch = (color, text) => `<span style="display: flex; align-items: center; gap: 6px;"><span style="width: 10px; height: 10px; border-radius: 2px; background: ${color};"></span>${text}</span>`;
+      const legend = `<div style="margin-left: auto; display: flex; gap: 16px; font-size: 13px; color: #a9aeb8;">${swatch("#f0365a", "\u89C6\u9891")}${swatch("#2a9fd6", "\u76F4\u64AD")}</div>`;
+      const ranges = [["day", "\u4ECA\u5929"], ["month", "\u672C\u6708"], ["year", "\u4ECA\u5E74"], ["all", "\u5168\u90E8"]];
       dialog.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
-                    <div style="font-size: 16px; font-weight: 600;">\u7EDF\u8BA1\u9762\u677F</div>
-                    <button class="stats-close-btn" style="background: transparent; border: 1px solid rgba(255,255,255,0.3); color: white; padding: 4px 10px; border-radius: 6px; cursor: pointer;">\u5173\u95ED</button>
-                </div>
+                <div style="display: flex; flex-direction: column; gap: 20px;">
+                    <div style="display: flex; align-items: center;">
+                        <div style="font-size: 20px; font-weight: 600;">\u7EDF\u8BA1\u9762\u677F</div>
+                        <button class="stats-close-btn" style="margin-left: auto; min-height: 36px; padding: 0 16px; background: transparent; border: 1px solid #3a3e47; color: #f3f4f6; border-radius: 6px; font: inherit; cursor: pointer;">\u5173\u95ED</button>
+                    </div>
 
-                <div class="stats-summary-section" style="padding: 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; margin-bottom: 16px;">
-                    <div style="display: flex; align-items: center; margin-bottom: 10px;">
-                        <div style="font-weight: 600;">\u7EDF\u8BA1\u6982\u89C8</div>
-                        <div style="position: relative; display: inline-block; margin-left: auto;">
-                            <select class="stats-range-select" style="background: rgba(0,0,0,0.6); color: white; border: 1px solid rgba(255,255,255,0.35); border-radius: 6px; padding: 4px 22px 4px 8px; appearance: none;">
-                                <option value="day">\u672C\u65E5</option>
-                                <option value="month">\u672C\u6708</option>
-                                <option value="year">\u672C\u5E74</option>
-                                <option value="all">\u6240\u6709</option>
-                            </select>
-                            <span style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255,255,255,0.7);">\u25BC</span>
+                    <div style="display: flex; flex-direction: column; gap: 12px;">
+                        <div class="stats-ranges" style="display: flex; align-self: flex-start; gap: 2px; padding: 3px; background: #1d2025; border-radius: 8px;">
+                            ${ranges.map(([value, text]) => `<button data-range="${value}" style="min-height: 32px; padding: 0 18px; border: 0; border-radius: 6px; font: inherit; cursor: pointer;">${text}</button>`).join("")}
                         </div>
+                        <div class="stats-summary-grid" style="display: flex; flex-direction: column; gap: 12px;"></div>
                     </div>
-                    <div class="stats-summary-grid" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;"></div>
-                </div>
 
-                <div class="stats-year-section" style="padding: 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; margin-bottom: 16px;">
-                    <div style="display: flex; align-items: center; margin-bottom: 12px;">
-                        <div style="font-weight: 700;">\u5E74\u5EA6\u89C6\u56FE</div>
-                        <div style="position: relative; display: inline-block; margin-left: auto;">
-                            <select class="stats-year-select" style="background: rgba(0,0,0,0.6); color: white; border: 1px solid rgba(255,255,255,0.35); border-radius: 6px; padding: 4px 22px 4px 8px; appearance: none;"></select>
-                            <span style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255,255,255,0.7);">\u25BC</span>
+                    <div style="${card} gap: 14px;">
+                        <div style="display: flex; align-items: baseline; gap: 12px;">
+                            <div style="font-size: 16px; font-weight: 600;">\u6700\u8FD1 30 \u5929</div>
+                            <div class="stats-daily-average" style="font-size: 13px; color: #a9aeb8;"></div>
+                            ${legend}
                         </div>
-                    </div>
-                    <div class="stats-heatmap-section" style="padding: 8px 6px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; margin-bottom: 12px;">
-                        <div style="font-weight: 600; margin-bottom: 6px;">\u5E74\u5EA6\u70ED\u529B\u56FE</div>
-                        <div class="stats-heatmap" style="display: flex; gap: 4px; align-items: flex-start; padding-bottom: 4px; width: 100%;"></div>
+                        <div class="stats-daily-picked" style="display: flex; gap: 20px; color: #a9aeb8;"></div>
+                        <div class="stats-daily" style="position: relative; height: 194px;"></div>
                     </div>
 
-                    <div class="stats-chart-section" style="padding: 10px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; margin-bottom: 12px;">
-                        <div style="font-weight: 600; margin-bottom: 6px;">\u6BCF\u4E2A\u6708\u5237\u89C6\u9891\u6570\u91CF</div>
-                        <div class="stats-bar-video" style="height: 150px; display: flex; align-items: flex-end; gap: 6px; padding-top: 10px;"></div>
-                    </div>
-
-                    <div class="stats-chart-section" style="padding: 10px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;">
-                        <div style="font-weight: 600; margin-bottom: 6px;">\u6BCF\u4E2A\u6708\u5237\u89C6\u9891\u65F6\u95F4</div>
-                        <div class="stats-bar-time" style="height: 150px; display: flex; align-items: flex-end; gap: 6px; padding-top: 10px;"></div>
+                    <div style="display: flex; flex-direction: column; gap: 12px;">
+                        <div style="display: flex; align-items: center;">
+                            <div style="font-size: 16px; font-weight: 600;">\u5168\u5E74</div>
+                            <select class="stats-year-select" style="margin-left: auto; min-height: 36px; padding: 0 12px; background: #1d2025; color: #f3f4f6; border: 1px solid #3a3e47; border-radius: 6px; font: inherit;"></select>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
+                            <div style="${card} gap: 10px;">
+                                <div style="display: flex; align-items: center;"><div style="font-weight: 600;">\u6BCF\u6708\u65F6\u957F\uFF08\u5C0F\u65F6\uFF09</div>${legend}</div>
+                                <div class="stats-bar-time" style="height: 140px; display: flex; align-items: flex-end;"></div>
+                            </div>
+                            <div style="${card} gap: 10px;">
+                                <div style="font-weight: 600;">\u6BCF\u6708\u5237\u89C6\u9891\u6570\uFF08\u6761\uFF09</div>
+                                <div class="stats-bar-video" style="height: 140px; display: flex; align-items: flex-end;"></div>
+                            </div>
+                        </div>
+                        <div class="stats-heatmap" style="${card} gap: 10px;"></div>
                     </div>
                 </div>
-
             `;
       document.body.appendChild(dialog);
       dialog.querySelector(".stats-close-btn").addEventListener("click", () => dialog.remove());
@@ -2638,22 +2643,28 @@
         if (e.target === dialog)
           dialog.remove();
       });
-      const rangeSelect = dialog.querySelector(".stats-range-select");
+      const rangeButtons = [...dialog.querySelectorAll("[data-range]")];
       const yearSelect = dialog.querySelector(".stats-year-select");
       const store = this.statsTracker.getStore();
       await this.statsTracker.flush();
       const allRecords = await store.getAll();
+      const liveDays = this.getLiveWatchDays();
       const years = Array.from(new Set(allRecords.map((r) => Number((r.date || "").slice(0, 4))).filter(Boolean))).sort();
       const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
       if (!years.includes(currentYear))
         years.push(currentYear);
       years.sort();
       yearSelect.innerHTML = years.map((year) => `<option value="${year}" ${year === currentYear ? "selected" : ""}>${year}</option>`).join("");
-      const renderSummary = async () => {
-        const range = rangeSelect.value;
+      const renderSummary = async (range) => {
+        rangeButtons.forEach((button) => {
+          const active = button.dataset.range === range;
+          button.setAttribute("aria-pressed", String(active));
+          button.style.background = active ? "#3a3e47" : "transparent";
+          button.style.color = active ? "#f3f4f6" : "#a9aeb8";
+        });
         const records = await this.getRangeRecords(store, range);
         const summary = this.aggregate(records);
-        summary.liveTimeSec = this.getLiveWatchSeconds(range);
+        summary.liveTimeSec = this.getLiveWatchSeconds(liveDays, range);
         const grid = dialog.querySelector(".stats-summary-grid");
         grid.innerHTML = this.renderSummaryCards(summary);
       };
@@ -2661,12 +2672,12 @@
         const year = Number(yearSelect.value);
         const yearRecords = await this.getYearRecords(store, year);
         this.renderHeatmap(dialog.querySelector(".stats-heatmap"), yearRecords, year);
-        this.renderMonthlyBars(dialog.querySelector(".stats-bar-video"), yearRecords, "videoCount", (value) => `${value}`);
-        this.renderMonthlyBars(dialog.querySelector(".stats-bar-time"), yearRecords, "watchTimeSec", (value) => this.formatDuration(value));
+        this.renderMonthlyBars(dialog, yearRecords, liveDays, year);
       };
-      rangeSelect.addEventListener("change", renderSummary);
+      rangeButtons.forEach((button) => button.addEventListener("click", () => renderSummary(button.dataset.range)));
       yearSelect.addEventListener("change", renderYearViews);
-      await renderSummary();
+      await renderSummary("day");
+      this.renderDailyChart(dialog, allRecords, liveDays);
       await renderYearViews();
       setTimeout(() => {
         this.statsDialogBusy = false;
@@ -2712,31 +2723,56 @@
       });
       return summary;
     }
-    // LOCAL PATCH: live time is kept by the app, see preload/watch-bridge.js.
-    getLiveWatchSeconds(range) {
+    // LOCAL PATCH: live time is kept by the app, see preload/watch-bridge.js. Seconds per day.
+    getLiveWatchDays() {
+      const days = window.__douyinDesktopLiveWatch ? window.__douyinDesktopLiveWatch() : {};
+      return new Map(Object.entries(days).map(([day, ms]) => [day, ms / 1e3]));
+    }
+    getLiveWatchSeconds(liveDays, range) {
       const today = this.statsTracker.formatDate(/* @__PURE__ */ new Date());
       const prefix = today.slice(0, { day: 10, month: 7, year: 4 }[range] || 0);
-      const days = window.__douyinDesktopLiveWatch ? window.__douyinDesktopLiveWatch() : {};
-      return Object.keys(days).filter((day) => day.startsWith(prefix)).reduce((sum, day) => sum + days[day], 0) / 1e3;
+      return [...liveDays].reduce((sum, [day, seconds]) => day.startsWith(prefix) ? sum + seconds : sum, 0);
+    }
+    // 45 \u79D2 / 9 \u5206 5 \u79D2 / 25 \u5206 / 1 \u5C0F\u65F6 12 \u5206
+    formatSpan(totalSeconds) {
+      const seconds = Math.floor(totalSeconds || 0);
+      const minutes = Math.floor(seconds / 60);
+      if (minutes >= 60)
+        return `${Math.floor(minutes / 60)} \u5C0F\u65F6 ${minutes % 60} \u5206`;
+      if (minutes >= 10)
+        return `${minutes} \u5206`;
+      return minutes ? `${minutes} \u5206 ${seconds % 60} \u79D2` : `${seconds} \u79D2`;
     }
     renderSummaryCards(summary) {
-      const items = [
-        { label: "\u5237\u89C6\u9891\u6570", value: summary.videoCount || 0 },
-        { label: "\u5237\u89C6\u9891\u65F6\u957F", value: this.formatDuration(summary.watchTimeSec || 0) },
-        { label: "\u5E73\u5747\u6BCF\u6761\u65F6\u957F", value: this.formatDuration(this.getAverageWatchTime(summary)) },
-        { label: "\u770b\u76f4\u64ad\u65f6\u957f", value: this.formatDuration(summary.liveTimeSec || 0) },
+      const main = [
+        { label: "\u5237\u89C6\u9891\u6570", value: `${(summary.videoCount || 0).toLocaleString("en-US")} \u6761` },
+        { label: "\u5237\u89C6\u9891\u65F6\u957F", value: this.formatSpan(summary.watchTimeSec) },
+        { label: "\u5E73\u5747\u6BCF\u6761\u65F6\u957F", value: this.formatSpan(this.getAverageWatchTime(summary)) },
+        { label: "\u770B\u76F4\u64AD\u65F6\u957F", value: this.formatSpan(summary.liveTimeSec) }
+      ];
+      const others = [
         { label: "\u8DF3\u8FC7\u76F4\u64AD", value: summary.skipLiveCount || 0 },
         { label: "\u8DF3\u8FC7\u5E7F\u544A", value: summary.skipAdCount || 0 },
         { label: "\u5173\u952E\u5B57\u5C4F\u853D", value: summary.blockKeywordCount || 0 },
         { label: "AI\u70B9\u8D5E", value: summary.aiLikeCount || 0 },
         { label: "\u6781\u901F\u8DF3\u8FC7", value: summary.speedSkipCount || 0 }
       ];
-      return items.map((item) => `
-                <div style="background: rgba(255,255,255,0.06); padding: 10px; border-radius: 8px;">
-                    <div style="color: rgba(255,255,255,0.7); font-size: 12px; margin-bottom: 6px;">${item.label}</div>
-                    <div style="font-size: 16px; font-weight: 600;">${item.value}</div>
+      return `
+                <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;">
+                    ${main.map((item) => `
+                    <div style="background: #1d2025; border-radius: 8px; padding: 14px 16px; white-space: nowrap;">
+                        <div style="color: #a9aeb8; margin-bottom: 6px;">${item.label}</div>
+                        <div style="font-size: clamp(16px, 1.8vw, 24px); line-height: 34px; font-weight: 600;">${item.value}</div>
+                    </div>`).join("")}
                 </div>
-            `).join("");
+                <div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px;">
+                    ${others.map((item) => `
+                    <div style="background: #1d2025; border-radius: 8px; padding: 12px 14px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; white-space: nowrap;">
+                        <span style="color: #a9aeb8;">${item.label}</span>
+                        <span style="font-size: 16px; font-weight: 600;">${item.value}</span>
+                    </div>`).join("")}
+                </div>
+            `;
     }
     getAverageWatchTime(summary) {
       const count = Number(summary.videoCount || 0);
@@ -2747,107 +2783,160 @@
         return 0;
       return Math.round(time / count);
     }
+    // One 16px column: live on top of video, 2px apart. Anything above zero stays visible.
+    renderColumn(video, live, pxPerUnit) {
+      const height = (value) => value > 0 ? Math.max(2, Math.round(value * pxPerUnit)) : 0;
+      const part = (value, color, isTop) => value > 0 ? `<span style="display: block; width: 16px; height: ${height(value)}px; background: ${color}; border-radius: ${isTop ? "4px 4px 0 0" : "0"};"></span>` : "";
+      return `<span style="display: flex; flex-direction: column; gap: 2px;">${part(live, "#2a9fd6", true)}${part(video, "#f0365a", !(live > 0))}</span>`;
+    }
+    renderDailyChart(dialog, records, liveDays) {
+      const byDate = new Map(records.map((record) => [record.date, record]));
+      const now = /* @__PURE__ */ new Date();
+      const days = Array.from({ length: 30 }, (_, index) => {
+        const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29 + index);
+        const key = this.statsTracker.formatDate(date);
+        const record = byDate.get(key) || {};
+        return {
+          date,
+          video: Number(record.watchTimeSec || 0),
+          live: liveDays.get(key) || 0,
+          count: Number(record.videoCount || 0)
+        };
+      });
+      const total = days.reduce((sum, day) => sum + day.video + day.live, 0);
+      dialog.querySelector(".stats-daily-average").textContent = `\u5E73\u5747\u6BCF\u5929 ${this.formatSpan(total / days.length)}`;
+      const most = Math.max(...days.map((day) => day.video + day.live)) / 3600;
+      const top = [1, 2, 4, 6, 8, 12, 16, 24].find((hours) => hours >= most) || Math.ceil(most / 2) * 2;
+      const plot = 150;
+      const axis = 24;
+      const ticks = [0, top / 2, top].map((hours) => {
+        const bottom = axis + hours / top * plot;
+        const text = hours === 0 ? "0" : hours < 1 ? "30 \u5206" : `${hours} \u5C0F\u65F6`;
+        return `
+                    <div style="position: absolute; left: 0; right: 0; bottom: ${bottom}px; height: 1px; background: #31353d;"></div>
+                    <div style="position: absolute; left: 0; bottom: ${bottom + 2}px; font-size: 12px; color: #a9aeb8;">${text}</div>`;
+      }).join("");
+      const columns = days.map((day, index) => {
+        const text = index === 29 ? "\u4ECA\u5929" : index % 7 === 1 ? `${day.date.getMonth() + 1}/${day.date.getDate()}` : "";
+        return `
+                    <button data-day="${index}" style="border: 0; padding: 0; min-width: 0; height: 180px; border-radius: 4px; background: transparent; font: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: flex-end;">
+                        ${this.renderColumn(day.video / 3600, day.live / 3600, plot / top)}
+                        <span style="height: ${axis}px; line-height: ${axis}px; font-size: 12px; white-space: nowrap; color: #a9aeb8;">${text}</span>
+                    </button>`;
+      }).join("");
+      const container = dialog.querySelector(".stats-daily");
+      container.innerHTML = `${ticks}<div style="position: absolute; left: 52px; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(30, minmax(0, 1fr));">${columns}</div>`;
+      const buttons = [...container.querySelectorAll("[data-day]")];
+      const strong = (value) => `<span style="color: #f3f4f6;">${value}</span>`;
+      const describe = (day) => `${day.date.getMonth() + 1}\u6708${day.date.getDate()}\u65E5 \u5468${"\u65E5\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D"[day.date.getDay()]}`;
+      const pick = (index) => {
+        const day = days[index];
+        buttons.forEach((button, i) => {
+          button.style.background = i === index ? "#2c3037" : "transparent";
+        });
+        dialog.querySelector(".stats-daily-picked").innerHTML = `
+                    <span style="color: #f3f4f6; font-weight: 600; min-width: 112px;">${describe(day)}</span>
+                    <span>\u89C6\u9891 ${strong(this.formatSpan(day.video))}</span>
+                    <span>\u76F4\u64AD ${strong(this.formatSpan(day.live))}</span>
+                    <span>\u5237\u4E86 ${strong(day.count.toLocaleString("en-US"))} \u6761</span>`;
+      };
+      buttons.forEach((button, index) => {
+        button.setAttribute("aria-label", `${describe(days[index])} \u89C6\u9891 ${this.formatSpan(days[index].video)} \u76F4\u64AD ${this.formatSpan(days[index].live)}`);
+        ["mouseenter", "focus", "click"].forEach((type) => button.addEventListener(type, () => pick(index)));
+      });
+      pick(29);
+    }
     renderHeatmap(container, records, year) {
       const dataMap = /* @__PURE__ */ new Map();
       records.forEach((record) => {
         dataMap.set(record.date, Number(record.videoCount || 0));
       });
-      const startDate = new Date(year, 0, 1);
-      const endDate = new Date(year, 11, 31);
-      const totalDays = Math.floor((endDate - startDate) / 864e5) + 1;
-      const startDay = startDate.getDay();
-      const totalCells = startDay + totalDays;
-      const weeks = Math.ceil(totalCells / 7);
-      let max = 0;
-      dataMap.forEach((value) => {
-        if (value > max)
-          max = value;
-      });
-      const zeroColor = "rgba(255,255,255,0.08)";
-      const colors = ["#16351f", "#245c33", "#33a852", "#9be9a8"];
+      const totalDays = Math.round((Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 864e5);
+      const startDay = new Date(year, 0, 1).getDay();
+      const weeks = Math.ceil((startDay + totalDays) / 7);
+      const max = Math.max(0, ...dataMap.values());
+      const now = /* @__PURE__ */ new Date();
+      const colors = ["#2a2d33", "#25603a", "#2b8446", "#3fb862", "#a6efb3"];
       const gap = 2;
-      const containerWidth = container.getBoundingClientRect().width || 0;
-      const labelColWidth = 32;
-      const availableWidth = Math.max(0, containerWidth - labelColWidth - 6);
-      const rawCell = weeks > 0 ? Math.floor((availableWidth - gap * (weeks - 1)) / weeks) : 10;
-      const cellSize = Math.min(12, Math.max(8, rawCell || 10));
-      const monthStarts = [];
-      for (let m = 0; m < 12; m++) {
-        const firstDay = new Date(year, m, 1);
-        const dayIndex = Math.floor((firstDay - startDate) / 864e5);
-        const cellIndex = dayIndex + startDay;
-        const weekIndex = Math.floor(cellIndex / 7);
-        monthStarts.push(weekIndex);
-      }
-      const monthLabels = [];
-      for (let m = 0; m < 12; m++) {
-        const start = monthStarts[m];
-        const end = m === 11 ? weeks : monthStarts[m + 1];
-        const span = Math.max(1, end - start);
-        monthLabels.push(`<div style="grid-column: ${start + 1} / span ${span}; font-size: 11px; color: rgba(255,255,255,0.6);">${m + 1}\u6708</div>`);
-      }
-      const cells = [];
-      for (let w = 0; w < weeks; w++) {
-        for (let d = 0; d < 7; d++) {
-          const cellIndex = w * 7 + d;
-          const dayOffset = cellIndex - startDay;
-          if (dayOffset < 0 || dayOffset >= totalDays) {
-            cells.push('<div style="width: 100%; height: 100%; background: transparent;"></div>');
-            continue;
-          }
-          const date = new Date(year, 0, 1 + dayOffset);
-          const dateStr = `${year}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-          const value = dataMap.get(dateStr) || 0;
-          const intensity = max === 0 ? 0 : Math.sqrt(value / max);
-          const level = intensity > 0 ? Math.min(colors.length - 1, Math.floor(intensity * colors.length)) : 0;
-          const title = `${dateStr} ${value}`;
-          const color = value === 0 ? zeroColor : colors[level];
-          cells.push(`<div title="${title}" style="width: 100%; height: 100%; background: ${color}; border-radius: 2px;"></div>`);
-        }
-      }
-      // LOCAL PATCH: row 0 is Sunday, so Monday is row 1, Wednesday row 3, Friday row 5.
-      const weekdayText = ["\u5468\u65E5", "\u5468\u4E00", "", "\u5468\u4E09", "", "\u5468\u4E94", ""];
-      const weekdayLabels = weekdayText.map((text) => `
-                <div style="font-size: 10px; color: rgba(255,255,255,0.55); display: flex; align-items: center; height: ${cellSize}px;">
-                    ${text}
-                </div>
-            `).join("");
+      const labelColWidth = 27;
+      const availableWidth = Math.max(0, container.clientWidth - 32 - labelColWidth);
+      const cellSize = Math.max(6, (availableWidth - gap * (weeks - 1)) / weeks);
+      const monthLabels = Array.from({ length: 12 }, (_, month) => {
+        const dayIndex = Math.round((Date.UTC(year, month, 1) - Date.UTC(year, 0, 1)) / 864e5);
+        return `<span style="grid-column: ${Math.floor((dayIndex + startDay) / 7) + 1} / span 3; white-space: nowrap;">${month + 1}\u6708</span>`;
+      }).join("");
+      const cells = Array.from({ length: startDay + totalDays }, (_, index) => {
+        if (index < startDay)
+          return "<span></span>";
+        const date = new Date(year, 0, 1 + index - startDay);
+        const dateStr = this.statsTracker.formatDate(date);
+        const value = dataMap.get(dateStr) || 0;
+        const level = value > 0 ? 1 + Math.min(3, Math.floor(Math.sqrt(value / max) * 4)) : 0;
+        const color = date > now ? "#23262c" : colors[level];
+        return `<span title="${dateStr} ${value} \u6761" style="background: ${color}; border-radius: 2px;"></span>`;
+      }).join("");
+      // Row 0 is Sunday, so Monday is row 1, Wednesday row 3, Friday row 5.
+      const weekdayLabels = ["", "\u5468\u4E00", "", "\u5468\u4E09", "", "\u5468\u4E94", ""].map((text) => `<span>${text}</span>`).join("");
+      const rows = `grid-template-rows: repeat(7, ${cellSize}px); gap: ${gap}px;`;
+      const columns = `grid-template-columns: repeat(${weeks}, ${cellSize}px); gap: ${gap}px;`;
       container.innerHTML = `
-                <div style="display: flex; gap: 6px; align-items: stretch;">
-                    <div style="display: grid; grid-template-rows: repeat(7, ${cellSize}px); gap: ${gap}px; padding-top: 16px; width: ${labelColWidth}px;">
-                        ${weekdayLabels}
+                <div style="display: flex; align-items: center;">
+                    <div style="font-weight: 600;">\u6BCF\u5929\u5237\u4E86\u591A\u5C11\u6761</div>
+                    <div style="margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 12px; color: #a9aeb8;">
+                        <span style="margin-right: 4px;">\u5C11</span>
+                        ${colors.map((color) => `<span style="width: 12px; height: 12px; border-radius: 2px; background: ${color};"></span>`).join("")}
+                        <span style="margin-left: 4px;">\u591A</span>
                     </div>
-                    <div style="flex: 1; min-width: 0;">
-                        <div style="display: grid; grid-template-columns: repeat(${weeks}, ${cellSize}px); gap: ${gap}px; margin-bottom: 6px;">
-                            ${monthLabels.join("")}
-                        </div>
-                        <div style="display: grid; grid-auto-flow: column; grid-template-columns: repeat(${weeks}, ${cellSize}px); grid-template-rows: repeat(7, ${cellSize}px); gap: ${gap}px; width: 100%;">
-                            ${cells.join("")}
-                        </div>
-                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: ${labelColWidth}px minmax(0, 1fr); row-gap: 4px; font-size: 12px; color: #a9aeb8;">
+                    <span></span>
+                    <div style="display: grid; ${columns} line-height: 18px;">${monthLabels}</div>
+                    <div class="stats-heatmap-days" style="display: grid; ${rows} line-height: ${cellSize}px;">${weekdayLabels}</div>
+                    <div class="stats-heatmap-cells" style="display: grid; grid-auto-flow: column; ${columns} ${rows}">${cells}</div>
                 </div>
             `;
     }
-    renderMonthlyBars(container, records, field, valueFormatter) {
-      const monthly = new Array(12).fill(0);
+    renderMonthlyBars(dialog, records, liveDays, year) {
+      const months = Array.from({ length: 12 }, () => ({ video: 0, live: 0, count: 0 }));
       records.forEach((record) => {
-        const month = Number((record.date || "").slice(5, 7)) - 1;
-        if (month >= 0 && month < 12) {
-          monthly[month] += Number(record[field] || 0);
+        const month = months[Number((record.date || "").slice(5, 7)) - 1];
+        if (month) {
+          month.video += Number(record.watchTimeSec || 0) / 3600;
+          month.count += Number(record.videoCount || 0);
         }
       });
-      const max = Math.max(...monthly, 1);
-      container.innerHTML = monthly.map((value, index) => {
-        const height = Math.round(value / max * 95) + 4;
-        const label = `${index + 1}\u6708`;
-        return `
-                    <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px;">
-                        <div style="height: ${height}px; width: 100%; background: rgba(254,44,85,0.7); border-radius: 4px 4px 0 0;"></div>
-                        <div style="font-size: 11px; color: rgba(255,255,255,0.7);">${label}</div>
-                        <div style="font-size: 11px; color: rgba(255,255,255,0.8);">${valueFormatter(value)}</div>
+      liveDays.forEach((seconds, day) => {
+        if (day.startsWith(`${year}-`))
+          months[Number(day.slice(5, 7)) - 1].live += seconds / 3600;
+      });
+      // From the first month with anything in it to the last one that has begun.
+      const now = /* @__PURE__ */ new Date();
+      const last = year === now.getFullYear() ? now.getMonth() : 11;
+      const first = months.findIndex((month) => month.video || month.live || month.count);
+      const shown = months.map((month, index) => ({ ...month, index })).slice(first < 0 ? last : first, last + 1);
+      const crowded = shown.length > 6;
+      const render = (selector, bars) => {
+        const top = Math.max(...bars.map((bar) => bar.video + bar.live)) || 1;
+        dialog.querySelector(selector).innerHTML = bars.map((bar, i) => `
+                    <div title="${bar.hint}" style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center;">
+                        <span style="font-size: ${crowded ? "clamp(10px, 1.05vw, 12px)" : "13px"}; line-height: 24px; white-space: nowrap;">${bar.text}</span>
+                        ${this.renderColumn(bar.video, bar.live, 88 / top)}
+                        <span style="align-self: stretch; text-align: center; border-top: 1px solid #3a3e47; font-size: 12px; line-height: 24px; color: #a9aeb8;">${shown[i].index + 1}\u6708</span>
                     </div>
-                `;
-      }).join("");
+                `).join("");
+      };
+      render(".stats-bar-time", shown.map(({ video, live }) => ({
+        video,
+        live,
+        text: (video + live).toFixed(video + live >= 100 ? 0 : 1),
+        hint: `\u89C6\u9891 ${this.formatSpan(video * 3600)}\uFF0C\u76F4\u64AD ${this.formatSpan(live * 3600)}`
+      })));
+      render(".stats-bar-video", shown.map(({ count }) => ({
+        video: count,
+        live: 0,
+        text: crowded && count >= 1e4 ? `${(count / 1e4).toFixed(1)}\u4E07` : count.toLocaleString("en-US"),
+        hint: `${count.toLocaleString("en-US")} \u6761`
+      })));
     }
     showSpeedDialog() {
       const speedConfig = this.config.get("speedMode");

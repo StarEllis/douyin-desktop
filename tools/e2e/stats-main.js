@@ -133,30 +133,47 @@ const cases = {
     assert.equal((await today(healthy)).videoCount, 2);
   },
 
-  async 'the panel shows live time, and labels on their own weekday'() {
-    const win = await openPage(newSession('heatmap'));
+  async 'the panel shows every number, any day, and labels on their own weekday'() {
+    const win = await openPage(newSession('panel'));
+    const day = new Date();
+    day.setDate(day.getDate() - 5);
+    const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
     await run(win, () => {
       const bar = document.createElement('div');
       bar.className = 'douyin-player-controls-right';
       bar.innerHTML = '<dy-icon class="douyin-player-autoplay-setting"></dy-icon>';
       document.body.append(bar);
     });
-    await show(win, 'v'); await delay(SEEN_MS);
-    const rows = await run(win, async () => {
+    await show(win, 'v'); await delay(SAVED_MS);
+    await records(win, [{ date, videoCount: 12000, watchTimeSec: 3600, skipAdCount: 7 }]);
+    const panel = await run(win, async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 600));
+      const text = (selector) => document.querySelector(selector).textContent.replace(/\s+/g, ' ');
       document.querySelector('.stats-summary-button').dispatchEvent(new Event('pointerdown'));
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const [labels, cells] = ['.stats-heatmap > div > div:first-child', '.stats-heatmap > div > div:last-child > div:last-child']
-        .map((selector) => [...document.querySelector(selector).children]);
-      window.cards = document.querySelector('.stats-summary-grid').innerText.replace(/\s+/g, ' ');
-      return labels.map((label, row) => {
-        const cell = cells.find((item, index) => index % 7 === row && item.title);
-        return [label.textContent.trim(), new Date(`${cell.title.split(' ')[0]}T12:00`).getDay()];
-      });
+      await wait();
+      const today = text('.stats-summary-grid');
+      document.querySelector('[data-range=all]').click();
+      await wait();
+      const days = [...document.querySelectorAll('[data-day]')];
+      days[24].dispatchEvent(new Event('mouseenter'));
+      const cells = [...document.querySelector('.stats-heatmap-cells').children];
+      return {
+        today, all: text('.stats-summary-grid'), days: days.length, picked: text('.stats-daily-picked'),
+        rows: [...document.querySelector('.stats-heatmap-days').children].map((label, row) => {
+          const cell = cells.find((item, index) => index % 7 === row && item.title);
+          return [label.textContent, new Date(`${cell.title.split(' ')[0]}T12:00`).getDay()];
+        }),
+      };
     });
-    assert.match(await run(win, () => window.cards), /看直播时长 00:00:00/);
-    assert.equal(rows.length, 7);
-    for (const [label, day] of rows) if (label) assert.equal(label, `周${'日一二三四五六'[day]}`);
-    assert.ok(rows.filter(([label]) => label).length >= 3);
+    // Zeros are shown too: leaving them out looked like the feature was gone.
+    for (const label of ['跳过直播', '跳过广告', '关键字屏蔽', 'AI点赞', '极速跳过']) assert.match(panel.today, new RegExp(`${label} 0`));
+    assert.match(panel.today, /刷视频数 1 条.*看直播时长 0 秒/);
+    assert.match(panel.all, /刷视频数 12,001 条.*看直播时长 1 小时 0 分.*跳过广告 7/);
+    assert.equal(panel.days, 30);
+    assert.match(panel.picked, new RegExp(`${day.getMonth() + 1}月${day.getDate()}日.*视频 1 小时 0 分 直播 0 秒 刷了 12,000 条`));
+    assert.equal(panel.rows.length, 7);
+    for (const [label, weekday] of panel.rows) if (label) assert.equal(label, `周${'日一二三四五六'[weekday]}`);
+    assert.ok(panel.rows.filter(([label]) => label).length >= 3);
   },
 };
 

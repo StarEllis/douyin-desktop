@@ -627,6 +627,8 @@ Electron 会把 `<productName>/<version>` 拼进 UA，而本应用叫"抖音"，
 - **怎么知道被挡住。** `main/on-screen.js` 在窗口里放一个 1x1、**允许节流**的视图，它自己的可见性就是 Chromium 对
   整个窗口的判断。这依赖原生遮挡检测，所以启动参数里**不能**再加 `disable-backgrounding-occluded-windows`；
   抖音自己弹的窗口改为在 `browser-window-created` 时逐个关掉节流。
+- **统计面板的排版是本地重做的**（`showStatsDialog` 到 `renderMonthlyBars`）。是 0 的项目也要显示，藏起来过，
+  用户以为功能没了。
 - **看直播的时长。** 直播间在另一个域名，数据库不能共用，所以由 `preload/watch-bridge.js` 采样、主进程存进
   `live-watch.json`，面板里单独一项。
 - **多窗口累加。** 原脚本每次把自己的当天总数整条写回，后写的窗口会盖掉别的窗口。现在在同一个事务里读出
