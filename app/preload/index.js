@@ -20,6 +20,7 @@ const { installGmApi } = require('./gm-api');
 const { injectUserscript, injectExperienceEnhancer } = require('./inject');
 const { installVideoVisibilityGuard } = require('./video-visibility-guard');
 const { installStyleCostGuard } = require('./style-cost-guard');
+const { installWatchBridge } = require('./watch-bridge');
 const { installPlayerProbe } = require('../diagnostics/player-probe');
 
 const isDouyin = /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/i.test(location.hostname);
@@ -114,5 +115,6 @@ if (isTopFrame && isDouyin) {
 }
 
 if (isDouyin && isTopFrame && ipcRenderer.sendSync('get-experience-enhancer-enabled') === true) {
+  installWatchBridge();
   injectExperienceEnhancer({ isTopFrame, hostname: location.hostname });
 }

@@ -47,6 +47,7 @@ app/
   main/                      主进程编排
     lifecycle.js             启动顺序、单实例锁、UA、下载策略挂载、退出刷盘
     profile-location.js      把数据目录指到应用旁边（必须最先跑）
+    on-screen.js             窗口有没有露在屏幕上（给观看统计用）
     window.js                主窗口（可以有多个），以及挂在每个页面上的所有 watcher
     titles.js                修复状态对应的窗口标题（纯函数，可单测）
     title-state.js           每个窗口当前的修复状态；两个标题写入方共用同一份
@@ -616,11 +617,18 @@ Electron 会把 `<productName>/<version>` 拼进 UA，而本应用叫"抖音"，
 ### 体验增强的统计：本地改了什么
 
 `assets/douyin-experience-enhancer.user.js` 是第三方脚本，统计部分有几处本地修改，都标着 `LOCAL PATCH`。
-**升级脚本会把它们冲掉**，升级后要重新加上；`tools/e2e/stats-main.js` 会在漏掉时失败。
+**升级脚本会把它们冲掉**，升级后要重新加上；`tools/e2e/stats-main.js` 和 `on-screen-main.js`
+会在漏掉时失败。
 
-- **切走就不计。** 本应用让页面始终是 `visible`（见 `backgroundThrottling`），所以原脚本挂机时照样计时。
-  现在时长和条数都要求 `document.hasFocus()`。条数每个 tick 检查一次，自动连播换过去的视频，只有用户回来时
-  还在屏幕上的那条才算。
+- **看不见就不计。** 本应用让页面始终是 `visible`（见 `backgroundThrottling`），所以原脚本挂机时照样计时。
+  现在时长和条数都看 `window.__douyinDesktopOnScreen`：窗口被完全挡住或最小化时为 `false`。条数每个 tick 检查
+  一次，在后面自动连播过去的视频，只有窗口重新露出来时还在放的那条才算。
+  **不要改成看焦点**（`document.hasFocus()`）：试过，边看边干活、鼠标悬在上面滚动都会漏算，用户明确不要。
+- **怎么知道被挡住。** `main/on-screen.js` 在窗口里放一个 1x1、**允许节流**的视图，它自己的可见性就是 Chromium 对
+  整个窗口的判断。这依赖原生遮挡检测，所以启动参数里**不能**再加 `disable-backgrounding-occluded-windows`；
+  抖音自己弹的窗口改为在 `browser-window-created` 时逐个关掉节流。
+- **看直播的时长。** 直播间在另一个域名，数据库不能共用，所以由 `preload/watch-bridge.js` 采样、主进程存进
+  `live-watch.json`，面板里单独一项。
 - **多窗口累加。** 原脚本每次把自己的当天总数整条写回，后写的窗口会盖掉别的窗口。现在在同一个事务里读出
   已存的值，只加上本窗口新增的部分。
 - **数据库连接被关掉后要能重连。** 清站点数据会关掉所有窗口的 IndexedDB 连接。

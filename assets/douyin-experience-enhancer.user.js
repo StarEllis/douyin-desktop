@@ -2653,6 +2653,7 @@
         const range = rangeSelect.value;
         const records = await this.getRangeRecords(store, range);
         const summary = this.aggregate(records);
+        summary.liveTimeSec = this.getLiveWatchSeconds(range);
         const grid = dialog.querySelector(".stats-summary-grid");
         grid.innerHTML = this.renderSummaryCards(summary);
       };
@@ -2711,11 +2712,19 @@
       });
       return summary;
     }
+    // LOCAL PATCH: live time is kept by the app, see preload/watch-bridge.js.
+    getLiveWatchSeconds(range) {
+      const today = this.statsTracker.formatDate(/* @__PURE__ */ new Date());
+      const prefix = today.slice(0, { day: 10, month: 7, year: 4 }[range] || 0);
+      const days = window.__douyinDesktopLiveWatch ? window.__douyinDesktopLiveWatch() : {};
+      return Object.keys(days).filter((day) => day.startsWith(prefix)).reduce((sum, day) => sum + days[day], 0) / 1e3;
+    }
     renderSummaryCards(summary) {
       const items = [
         { label: "\u5237\u89C6\u9891\u6570", value: summary.videoCount || 0 },
         { label: "\u5237\u89C6\u9891\u65F6\u957F", value: this.formatDuration(summary.watchTimeSec || 0) },
         { label: "\u5E73\u5747\u6BCF\u6761\u65F6\u957F", value: this.formatDuration(this.getAverageWatchTime(summary)) },
+        { label: "\u770b\u76f4\u64ad\u65f6\u957f", value: this.formatDuration(summary.liveTimeSec || 0) },
         { label: "\u8DF3\u8FC7\u76F4\u64AD", value: summary.skipLiveCount || 0 },
         { label: "\u8DF3\u8FC7\u5E7F\u544A", value: summary.skipAdCount || 0 },
         { label: "\u5173\u952E\u5B57\u5C4F\u853D", value: summary.blockKeywordCount || 0 },
@@ -4188,11 +4197,11 @@
         }
       }, { passive: true });
     }
-    // LOCAL PATCH: a video only counts once the user is in this window. Checked on every
-    // tick rather than when the video changes, so one that came up by itself while they
-    // were in another program counts when they come back to it, and not otherwise.
+    // LOCAL PATCH: a video only counts while the window can be seen. Checked on every tick
+    // rather than when the video changes, so one that came up by itself behind another
+    // window counts if it is still there when the window shows again, and not otherwise.
     countVideo(currentVideoUrl) {
-      if (!document.hasFocus() || this.seenVideoUrls.has(currentVideoUrl))
+      if (window.__douyinDesktopOnScreen === false || this.seenVideoUrls.has(currentVideoUrl))
         return;
       this.seenVideoUrls.add(currentVideoUrl);
       this.statsTracker.inc("videoCount", 1);
@@ -4247,8 +4256,8 @@
         return;
       }
       // LOCAL PATCH: this app keeps every page "visible", even behind other windows or
-      // minimized, so visibility cannot tell whether anyone is watching. Focus can.
-      if (document.visibilityState !== "visible" || !document.hasFocus())
+      // minimized. The app says whether the window can really be seen (on-screen.js).
+      if (document.visibilityState !== "visible" || window.__douyinDesktopOnScreen === false)
         return;
       if (!videoEl || videoEl.paused)
         return;

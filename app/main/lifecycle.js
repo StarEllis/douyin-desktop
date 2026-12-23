@@ -133,6 +133,10 @@ function registerAppEvents(ownsProfile) {
 
   app.on('web-contents-created', (_event, contents) => configureWebContents(contents));
 
+  // Douyin's own helper windows do not inherit the main window's setting; without this, one
+  // that gets covered stalls (see applyCommandLineSwitches).
+  app.on('browser-window-created', (_event, window) => window.webContents.setBackgroundThrottling(false));
+
   // A dying GPU process can leave Chromium mis-classifying the window's visibility, which
   // is what makes throttling kick in in the first place. Surface it instead of letting it
   // look like a random freeze.
@@ -165,10 +169,11 @@ function applyCommandLineSwitches() {
   // or hidden. Douyin's dialogs close from a state update that this throttling can stall,
   // which leaves the dialog and its mask stuck over the page (see recovery/responsiveness).
   // `backgroundThrottling: false` covers the main window, but Douyin opens helper windows
-  // of its own - those would still be throttled - so turn it off for every window.
+  // of its own - those would still be throttled - so turn it off for every window. Not with
+  // `disable-backgrounding-occluded-windows`: that also blinds main/on-screen.js, so
+  // registerAppEvents sets it window by window instead.
   app.commandLine.appendSwitch('disable-background-timer-throttling');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
-  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   applyMediaCacheSwitches(app.commandLine);
 }
 

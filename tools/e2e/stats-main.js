@@ -32,14 +32,17 @@ async function openPage(ses, { enhancer = true } = {}) {
     session: ses, contextIsolation: false, nodeIntegration: false, sandbox: false, backgroundThrottling: false,
   } });
   await win.loadURL(`${ORIGIN}/`);
-  // Hidden windows never have focus, so it is a switch here: `away` is the user elsewhere.
-  await run(win, () => { window.unsafeWindow = window; window.away = false; document.hasFocus = () => !window.away; });
+  // These windows never have focus, which must not matter: a video beside other work counts.
+  await run(win, () => {
+    window.unsafeWindow = window;
+    window.__douyinDesktopLiveWatch = () => ({ '2026-01-05': 3600000 });
+  });
   if (enhancer) await win.webContents.executeJavaScript(`${ENHANCER}\n;0`);
   await delay(400);
   return win;
 }
 
-const setAway = (win, away) => run(win, (value) => { window.away = value; }, away);
+const setCovered = (win, covered) => run(win, (value) => { window.__douyinDesktopOnScreen = !value; }, covered);
 const show = (win, id) => run(win, (vid) => {
   let item = document.querySelector('[data-e2e=feed-active-video]');
   if (!item) {
@@ -93,10 +96,10 @@ const cases = {
     assert.ok(total.watchTimeSec >= 2 && total.watchTimeSec <= 6, `watched ${total.watchTimeSec}s`);
   },
 
-  async 'nothing counts while the user is elsewhere'() {
+  async 'nothing counts while the window cannot be seen'() {
     const win = await openPage(newSession('away'));
     await watch(win, ['seen']);
-    await setAway(win, true); await delay(SAVED_MS);
+    await setCovered(win, true); await delay(SAVED_MS);
     const before = await today(win);
     await watch(win, ['autoplay-1', 'autoplay-2', 'autoplay-3', 'current']);
     await delay(SAVED_MS);
@@ -104,7 +107,7 @@ const cases = {
     assert.equal(before.videoCount, 1);
     assert.deepEqual(after, before);
     // Back again: only the video on screen counts, and time runs on.
-    await setAway(win, false); await delay(1500 + SAVED_MS);
+    await setCovered(win, false); await delay(1500 + SAVED_MS);
     const back = await today(win);
     assert.equal(back.videoCount, 2);
     assert.ok(back.watchTimeSec > before.watchTimeSec);
@@ -130,7 +133,7 @@ const cases = {
     assert.equal((await today(healthy)).videoCount, 2);
   },
 
-  async 'heatmap labels sit on their own weekday'() {
+  async 'the panel shows live time, and labels on their own weekday'() {
     const win = await openPage(newSession('heatmap'));
     await run(win, () => {
       const bar = document.createElement('div');
@@ -144,11 +147,13 @@ const cases = {
       await new Promise((resolve) => setTimeout(resolve, 600));
       const [labels, cells] = ['.stats-heatmap > div > div:first-child', '.stats-heatmap > div > div:last-child > div:last-child']
         .map((selector) => [...document.querySelector(selector).children]);
+      window.cards = document.querySelector('.stats-summary-grid').innerText.replace(/\s+/g, ' ');
       return labels.map((label, row) => {
         const cell = cells.find((item, index) => index % 7 === row && item.title);
         return [label.textContent.trim(), new Date(`${cell.title.split(' ')[0]}T12:00`).getDay()];
       });
     });
+    assert.match(await run(win, () => window.cards), /看直播时长 00:00:00/);
     assert.equal(rows.length, 7);
     for (const [label, day] of rows) if (label) assert.equal(label, `周${'日一二三四五六'[day]}`);
     assert.ok(rows.filter(([label]) => label).length >= 3);

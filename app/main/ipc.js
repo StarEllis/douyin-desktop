@@ -10,7 +10,7 @@
  * `GM_getValue` synchronously and cannot await.
  */
 
-const { dialog, ipcMain } = require('electron');
+const { BrowserWindow, dialog, ipcMain } = require('electron');
 const log = require('../diagnostics/logger');
 const { readSettings } = require('../storage/settings');
 const { userscriptStore } = require('../storage/userscript-store');
@@ -19,6 +19,8 @@ const { requestUrl } = require('../platform/http');
 const { isDouyinHost } = require('../platform/url-policy');
 const { downloadBroker } = require('../platform/downloads');
 const { broadcast } = require('./broadcast');
+const { addLiveWatch, readLiveWatch } = require('../storage/live-watch');
+const { isOnScreen } = require('./on-screen');
 const { getMainWindow, getMainWindows } = require('./window');
 const { settleStuckDialogRecovery } = require('./actions');
 const {
@@ -61,6 +63,18 @@ function registerIpcHandlers() {
   });
   ipcMain.on('get-experience-enhancer-enabled', (event) => {
     event.returnValue = senderIsDouyin(event) && readSettings().experienceEnhancerEnabled === true;
+  });
+
+  // --- watch statistics (preload/watch-bridge.js) ----------------------------
+  ipcMain.on('get-window-on-screen', (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    event.returnValue = window ? isOnScreen(window) : true;
+  });
+  ipcMain.on('get-live-watch', (event) => {
+    event.returnValue = senderIsDouyin(event) ? readLiveWatch() : {};
+  });
+  ipcMain.on('live-watched', (event, ms) => {
+    if (senderIsDouyin(event)) addLiveWatch(ms);
   });
 
   // --- the player diagnostic recorder (tools menu) ---------------------------
