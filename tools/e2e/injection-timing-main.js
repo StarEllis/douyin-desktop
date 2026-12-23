@@ -22,7 +22,7 @@ app.whenReady().then(async () => {
     },
   });
 
-  await win.loadURL('http://www.douyin.com/');
+  await win.loadURL('https://www.douyin.com/');
   await new Promise((resolve) => setTimeout(resolve, 300));
   const report = await win.webContents.executeJavaScript('JSON.stringify(globalThis.__injectionTimingReport())');
   process.stdout.write(`INJECTION_TIMING=${report}\n`);

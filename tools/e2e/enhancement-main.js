@@ -27,7 +27,7 @@ app.whenReady().then(async () => {
   const errors = []; let loaded = 0;
   win.webContents.on('console-message', event => {
     if (event.level === 'error' && event.message.includes('[抖音]')) errors.push(event.message);
-    if (event.message.includes('网页抖音体验增强 5.7 已加载')) loaded++;
+    if (/网页抖音体验增强 [\d.]+ 已加载/.test(event.message)) loaded++;
   });
   const evaluate = code => win.webContents.executeJavaScript(code);
   await win.loadURL('https://www.douyin.com/');

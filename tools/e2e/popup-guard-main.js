@@ -80,7 +80,7 @@ app.whenReady().then(async () => {
     navigationEvents.push({ event: 'will-navigate', url: details.url });
   });
 
-  await win.loadURL('http://www.douyin.com/');
+  await win.loadURL('https://www.douyin.com/');
 
   const vectors = await win.webContents.executeJavaScript(`(async () => {
     const results = {};

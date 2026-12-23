@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
     },
   });
 
-  await win.loadURL('http://www.douyin.com/');
+  await win.loadURL('https://www.douyin.com/');
   await new Promise((resolve) => setTimeout(resolve, 500));
 
   const report = {};

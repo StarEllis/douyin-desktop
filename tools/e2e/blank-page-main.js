@@ -77,7 +77,7 @@ app.whenReady().then(async () => {
   // outcome than the black page this is fixing.
   for (const [name, value] of [['sessionid', 'e2e-login'], ['__ac_signature', 'e2e-ac']]) {
     await session.defaultSession.cookies.set({
-      url: 'http://www.douyin.com/',
+      url: 'https://www.douyin.com/',
       name,
       value,
       expirationDate: Math.floor(Date.now() / 1000) + 3600,
@@ -118,7 +118,7 @@ app.whenReady().then(async () => {
   // nothing at all. A test that hangs is worse than one that fails, so the whole tail is
   // bounded and the report is printed either way.
   const tail = (async () => {
-  await win.loadURL('http://www.douyin.com/').catch((error) => { report.loadError = String(error.message); });
+  await win.loadURL('https://www.douyin.com/').catch((error) => { report.loadError = String(error.message); });
 
   // Wait for the repaired page rather than a fixed sleep, so the test is not timing
   // dependent on a slow machine.
@@ -141,7 +141,7 @@ app.whenReady().then(async () => {
   // that service is down the promise never settles - a test that hangs reports nothing,
   // which is worse than a test that fails.
   report.cookiesAfter = await Promise.race([
-    session.defaultSession.cookies.get({ url: 'http://www.douyin.com/' })
+    session.defaultSession.cookies.get({ url: 'https://www.douyin.com/' })
       .then((cookies) => cookies.map((cookie) => cookie.name).sort())
       .catch(() => null),
     sleep(3000).then(() => null),
