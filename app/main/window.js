@@ -1,9 +1,11 @@
 'use strict';
 
 /**
- * The main window, and everything that has to be wired to it.
+ * The main windows, and everything that has to be wired to each of them.
  *
- * This module owns the window reference so no other module has to. Everything that
+ * There can be several (launching the app again opens another one), all in this one process
+ * because they share one profile. This module owns the references so no other module has to:
+ * `getMainWindow()` is the one the user is working in. Everything that
  * watches the page - navigation diagnostics, the blank-page repair, the frozen-page
  * prompt - is attached here, in one place, which is also the only place that needs to
  * know the web preferences and why they are what they are.
@@ -19,12 +21,38 @@ const { attachResponsivenessHandlers } = require('../recovery/responsiveness');
 const { attachBlankPageRecovery } = require('../recovery/blank-page');
 const { titlesFor } = require('./titles');
 const { setRepairStatus } = require('./title-state');
+const { clearCommands, hasSameCommands, scheduleMenuRebuild } = require('./userscript-menu');
 
-let mainWindow = null;
+/** How far a new window is shifted from the current one, so it does not cover it exactly. */
+const CASCADE_OFFSET = 32;
 
-/** The live window, or null while it is being created or already gone. */
+/** Every open main window, most recently focused first. Douyin's own popups are not in here. */
+let mainWindows = [];
+/** The page whose commands the menu is showing. */
+let menuContents = null;
+
+function getMainWindows() {
+  return mainWindows.filter((win) => !win.isDestroyed());
+}
+
+/** The main window the user is in (or was in last), or null when there is none. */
 function getMainWindow() {
-  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return getMainWindows()[0] || null;
+}
+
+/** For changes that apply to the whole app rather than to one page. */
+function reloadMainWindows() {
+  for (const win of getMainWindows()) win.webContents.reload();
+}
+
+/** Reorder or drop windows, and refresh the menu if it now belongs to a different page. */
+function setMainWindows(next) {
+  mainWindows = next;
+  const previous = menuContents;
+  menuContents = getMainWindow()?.webContents ?? null;
+  // Only when the entries really differ: a rebuild closes a menu the user has just opened,
+  // and clicking the menu of an unfocused window focuses it at the same moment.
+  if (!hasSameCommands(previous, menuContents)) scheduleMenuRebuild();
 }
 
 /**
@@ -33,10 +61,10 @@ function getMainWindow() {
  * Douyin's own dialogs can leave the page unresponsive (recovery/responsiveness.js
  * explains the chain), so the alternative to this prompt is a dead window.
  */
-function attachFrozenPageRecovery(contents) {
-  return attachResponsivenessHandlers(contents, {
+function attachFrozenPageRecovery(win) {
+  return attachResponsivenessHandlers(win.webContents, {
     confirmReload: async () => {
-      const result = await dialog.showMessageBox(getMainWindow(), {
+      const result = await dialog.showMessageBox(win, {
         type: 'warning',
         buttons: ['继续等待', '重新加载页面'],
         defaultId: 1,
@@ -53,9 +81,11 @@ function attachFrozenPageRecovery(contents) {
 }
 
 async function createWindow() {
-  mainWindow = new BrowserWindow({
+  const current = getMainWindow()?.getNormalBounds();
+  const win = new BrowserWindow({
     width: 1440,
     height: 900,
+    ...(current && { x: current.x + CASCADE_OFFSET, y: current.y + CASCADE_OFFSET }),
     minWidth: 1000,
     minHeight: 650,
     title: APP_NAME,
@@ -80,7 +110,7 @@ async function createWindow() {
       // throttling kicks in the dialog stays on screen and its mask keeps swallowing
       // clicks - the page looks frozen and only a reload recovers. Opening DevTools also
       // clears it, which is the tell-tale sign: DevTools is what disables throttling.
-      // A desktop shell has exactly one window; it should never throttle it.
+      // With several windows open, one playing a stream behind another is the normal case.
       //
       // Measured with tools/inspect/occlusion-probe.js (per-second sampling, two runs each way):
       // fully covered, `true` gives 0 frames/s with timers clamped to 1/s and the page told
@@ -92,21 +122,28 @@ async function createWindow() {
     },
   });
 
-  attachFrozenPageRecovery(mainWindow.webContents);
-  attachPageDiagnostics(mainWindow.webContents, log);
-  attachBlankPageRecovery(mainWindow.webContents, {
+  const contents = win.webContents;
+  setMainWindows([win, ...mainWindows]);
+  win.on('focus', () => setMainWindows([win, ...mainWindows.filter((other) => other !== win)]));
+  win.on('closed', () => {
+    setMainWindows(mainWindows.filter((other) => other !== win));
+    clearCommands(contents);
+  });
+
+  attachFrozenPageRecovery(win);
+  attachPageDiagnostics(contents, log);
+  attachBlankPageRecovery(contents, {
     session: session.defaultSession,
     log: (level, message, data) => log[level]?.(message, data),
     // A black window with no feedback reads as a frozen app, and a user who thinks it is
     // frozen closes it - which is exactly what happened on 2026-09-20 21:45, three
     // seconds into a repair that was working. Say what is going on in the title bar.
     onStatus: (status) => {
-      const window = getMainWindow();
-      if (!window) return;
+      if (win.isDestroyed()) return;
       // Recorded as well as displayed: web-contents-guard.js answers every
       // page-title-updated with the same lookup, so the page cannot wipe the notice.
-      setRepairStatus(window.webContents, status);
-      window.setTitle(titlesFor(status));
+      setRepairStatus(contents, status);
+      win.setTitle(titlesFor(status));
     },
     onRecovered: (info) => {
       if (info.failed) {
@@ -121,16 +158,24 @@ async function createWindow() {
     },
   });
 
-  mainWindow.on('closed', () => { mainWindow = null; });
-
   // Something to look at immediately, instead of a black rectangle that reads as a crash.
   // Measured cost, A/B on the same machine: ~245 ms before the real navigation starts. It
   // buys ~1.8 s of feedback in the packaged build, so the trade is not close.
-  await mainWindow.loadURL(loadingDocument());
+  await win.loadURL(loadingDocument());
 
-  await mainWindow.loadURL(HOME_URL);
-  mainWindow.setTitle(APP_NAME);
-  return mainWindow;
+  await win.loadURL(HOME_URL);
+  win.setTitle(APP_NAME);
+  return win;
 }
 
-module.exports = { createWindow, getMainWindow };
+/** Open another window next to the existing ones. Never rejects. */
+async function openNewWindow() {
+  try {
+    await createWindow();
+  } catch (error) {
+    // Closing the window while it is still loading ends up here too.
+    log.warn('新窗口未完成加载', { error: String((error && error.message) || error) });
+  }
+}
+
+module.exports = { createWindow, getMainWindow, getMainWindows, openNewWindow, reloadMainWindows };

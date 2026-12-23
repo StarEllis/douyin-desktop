@@ -15,7 +15,7 @@ const { downloadBroker } = require('../platform/downloads');
 const { logBlockedRequest, openExternalSafely } = require('../platform/external-links');
 const { registerIpcHandlers } = require('./ipc');
 const { buildMenu } = require('./menu');
-const { createWindow, getMainWindow } = require('./window');
+const { createWindow, openNewWindow } = require('./window');
 const { titleFor } = require('./title-state');
 const { userscriptStore } = require('../storage/userscript-store');
 const { applyMediaCacheSwitches } = require('../platform/media-cache');
@@ -98,6 +98,9 @@ function configureWebContents(contents) {
  * `npm start` share a profile, so this is easy to hit by accident - and a half-written
  * `Local Storage/leveldb` is exactly what the black-screen bug looked like on disk.
  *
+ * So several windows means several windows of *one* process: the second launch exits here,
+ * and the running one opens a window for it (`second-instance` below).
+ *
  * @returns {boolean} whether this process owns the profile
  */
 function claimProfile() {
@@ -105,7 +108,7 @@ function claimProfile() {
   if (!ownsProfile) {
     // Actionable on purpose: this is the one way the lock can confuse someone who
     // restarted to pick up a new build, and it exits silently otherwise.
-    log.warn('抖音已经在运行，本次启动退出（要加载新版本，请先完全退出正在运行的窗口，再重新启动）');
+    log.warn('抖音已经在运行，由它打开新窗口，本次启动退出（要加载新版本，请先完全退出正在运行的窗口，再重新启动）');
     app.quit();
   }
   return ownsProfile;
@@ -113,11 +116,8 @@ function claimProfile() {
 
 function registerAppEvents(ownsProfile) {
   app.on('second-instance', () => {
-    const window = getMainWindow();
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    // Not ready means the first window is still on its way; that is the one they want.
+    if (app.isReady()) openNewWindow();
   });
 
   // Let Chromium flush its stores on the way out; an unclean exit is how the on-disk

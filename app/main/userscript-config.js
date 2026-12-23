@@ -13,7 +13,7 @@ const path = require('node:path');
 const { app, dialog } = require('electron');
 const { SCRIPT_NAME, SCRIPT_VERSION } = require('../platform/constants');
 const log = require('../diagnostics/logger');
-const { getMainWindow } = require('./window');
+const { getMainWindow, reloadMainWindows } = require('./window');
 const { broadcast } = require('./broadcast');
 const { clearCommands, resetLoadState, scheduleMenuRebuild } = require('./userscript-menu');
 const { userscriptStore } = require('../storage/userscript-store');
@@ -25,7 +25,7 @@ function afterConfigurationReplaced(values) {
   clearCommands();
   resetLoadState();
   scheduleMenuRebuild();
-  getMainWindow()?.webContents.reload();
+  reloadMainWindows();
 }
 
 /** Write the whole script configuration to a user-chosen JSON file. */

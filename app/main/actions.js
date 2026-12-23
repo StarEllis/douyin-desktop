@@ -13,7 +13,7 @@ const path = require('node:path');
 const { app, dialog, session, shell } = require('electron');
 const log = require('../diagnostics/logger');
 const { APP_NAME, LOG_DIR, USER_DATA } = require('../platform/constants');
-const { getMainWindow } = require('./window');
+const { getMainWindow, reloadMainWindows } = require('./window');
 const { broadcast } = require('./broadcast');
 const { clearCommands, resetLoadState, scheduleMenuRebuild } = require('./userscript-menu');
 const { userscriptStore } = require('../storage/userscript-store');
@@ -107,7 +107,7 @@ async function clearDouyinSiteData() {
   // untouched by this.
   await session.defaultSession.clearStorageData();
   await session.defaultSession.clearCache();
-  getMainWindow()?.webContents.reload();
+  reloadMainWindows();
 }
 
 /** Wipe the userscript's stored configuration and restart it cleanly. */
@@ -117,7 +117,7 @@ function clearUserscriptData() {
   clearCommands();
   resetLoadState();
   scheduleMenuRebuild();
-  getMainWindow()?.webContents.reload();
+  reloadMainWindows();
 }
 
 /**

@@ -19,7 +19,7 @@ const { requestUrl } = require('../platform/http');
 const { isDouyinHost } = require('../platform/url-policy');
 const { downloadBroker } = require('../platform/downloads');
 const { broadcast } = require('./broadcast');
-const { getMainWindow } = require('./window');
+const { getMainWindow, getMainWindows } = require('./window');
 const { settleStuckDialogRecovery } = require('./actions');
 const {
   registerCommand,
@@ -50,6 +50,11 @@ function senderIsDouyin(event) {
   }
 }
 
+/** Is this message from a main window's page, as opposed to one of Douyin's popups? */
+function senderIsMainWindow(event) {
+  return getMainWindows().some((win) => win.webContents === event.sender);
+}
+
 function registerIpcHandlers() {
   ipcMain.on('get-script-enabled', (event) => {
     event.returnValue = readSettings().scriptEnabled;
@@ -75,20 +80,20 @@ function registerIpcHandlers() {
 
   // --- the userscript's own menu entries ------------------------------------
   ipcMain.on('gm-menu-reset', (event) => {
-    // Native menu commands are dispatched to the main window. A live popup now
-    // has its own preload, but must not replace that window's command registry.
-    if (event.sender !== getMainWindow()?.webContents) return;
-    clearCommands();
+    // Native menu commands are dispatched to a main window. A live popup has its own
+    // preload too, but the menu never addresses it.
+    if (!senderIsMainWindow(event)) return;
+    clearCommands(event.sender);
     scheduleMenuRebuild();
   });
   ipcMain.on('gm-menu-register', (event, command) => {
-    if (event.sender === getMainWindow()?.webContents) registerCommand(command);
+    if (senderIsMainWindow(event)) registerCommand(event.sender, command);
   });
   ipcMain.on('gm-menu-unregister', (event, id) => {
-    if (event.sender === getMainWindow()?.webContents) unregisterCommand(id);
+    if (senderIsMainWindow(event)) unregisterCommand(event.sender, id);
   });
   ipcMain.on('userscript-loaded', (event, state) => {
-    if (event.sender === getMainWindow()?.webContents) setLoadState(state);
+    if (senderIsMainWindow(event)) setLoadState(state);
   });
 
   // --- recovery results ------------------------------------------------------

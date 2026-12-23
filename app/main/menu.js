@@ -16,14 +16,13 @@ const { openExternalSafely } = require('../platform/external-links');
 const { readSettings, writeSettings } = require('../storage/settings');
 const {
   clearCommands,
-  findCommand,
   getLoadState,
   listCommands,
   resetLoadState,
   scheduleMenuRebuild,
   setMenuBuilder,
 } = require('./userscript-menu');
-const { getMainWindow } = require('./window');
+const { getMainWindow, getMainWindows, openNewWindow, reloadMainWindows } = require('./window');
 const {
   clearDouyinSiteData,
   clearUserscriptData,
@@ -41,9 +40,11 @@ const { WINDOWS, windowLabel } = require('../spark/schedule');
 const { formatSpark } = require('../spark/panel');
 
 function invokeUserscriptCommand(command) {
-  const window = getMainWindow();
-  if (!command || !window) return;
-  window.webContents.send('invoke-gm-menu-command', command.id);
+  const contents = getMainWindow()?.webContents;
+  if (!command || !contents) return;
+  // By name: the menu may have been built from another window's list, whose ids differ.
+  const own = listCommands(contents).find((item) => item.name === command.name);
+  if (own) contents.send('invoke-gm-menu-command', own.id);
 }
 
 /** Where the shipped presets live; also the folder the menu offers to open. */
@@ -80,9 +81,10 @@ function buildPresetSubmenu() {
 
 function buildScriptSubmenu() {
   const settings = readSettings();
-  const desktopSettings = findCommand(/^\s*⚙?\s*设置\s*$/);
-  const mobileSettings = findCommand(/移动端设置/);
-  const extraCommands = listCommands().filter(
+  const commands = listCommands(getMainWindow()?.webContents);
+  const desktopSettings = commands.find((item) => /^\s*⚙?\s*设置\s*$/.test(item.name));
+  const mobileSettings = commands.find((item) => /移动端设置/.test(item.name));
+  const extraCommands = commands.filter(
     (item) => item.id !== desktopSettings?.id && item.id !== mobileSettings?.id,
   );
 
@@ -95,7 +97,7 @@ function buildScriptSubmenu() {
         writeSettings({ ...readSettings(), scriptEnabled: item.checked });
         clearCommands();
         resetLoadState();
-        getMainWindow()?.webContents.reload();
+        reloadMainWindows();
         scheduleMenuRebuild();
       },
     },
@@ -165,7 +167,7 @@ function buildToolSubmenu() {
       checked: Boolean(readSettings().playerProbe),
       click: (item) => {
         writeSettings({ ...readSettings(), playerProbe: item.checked });
-        getMainWindow()?.webContents.send('player-probe-set', item.checked);
+        for (const win of getMainWindows()) win.webContents.send('player-probe-set', item.checked);
         if (item.checked) log.info('播放器诊断已开启：滚动几个视频后到日志里找「播放器诊断」');
       },
     },
@@ -254,6 +256,8 @@ function buildMenu() {
     {
       label: '导航',
       submenu: [
+        { label: '新窗口', accelerator: 'CmdOrCtrl+N', click: () => { openNewWindow(); } },
+        { type: 'separator' },
         { label: '抖音首页', accelerator: 'Alt+Home', click: () => getMainWindow()?.loadURL(HOME_URL) },
         { label: '后退', accelerator: 'Alt+Left', click: () => getMainWindow()?.webContents.goBack() },
         { label: '前进', accelerator: 'Alt+Right', click: () => getMainWindow()?.webContents.goForward() },
@@ -273,7 +277,7 @@ function buildMenu() {
               item.checked = !item.checked;
               return;
             }
-            getMainWindow()?.webContents.reload();
+            reloadMainWindows();
           },
         },
         { label: '启用后在视频工具栏调整功能与设置', enabled: false },

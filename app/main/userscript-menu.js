@@ -16,7 +16,12 @@ const log = require('../diagnostics/logger');
 /** Rebuild at most this often; the userscript registers commands in bursts on load. */
 const REBUILD_DEBOUNCE_MS = 30;
 
-/** id -> { id, name } */
+/**
+ * webContents -> (id -> { id, name }).
+ *
+ * Per page, because every main window runs its own copy of the script and numbers its own
+ * commands: an id from one window means nothing in another.
+ */
 const commands = new Map();
 let loadState = null;
 let buildMenu = null;
@@ -41,28 +46,32 @@ function scheduleMenuRebuild() {
   if (rebuildTimer.unref) rebuildTimer.unref();
 }
 
-function registerCommand(command) {
+function registerCommand(contents, command) {
   if (!command?.id || !command?.name) return;
-  commands.set(command.id, { id: command.id, name: String(command.name) });
+  if (!commands.has(contents)) commands.set(contents, new Map());
+  commands.get(contents).set(command.id, { id: command.id, name: String(command.name) });
   scheduleMenuRebuild();
 }
 
-function unregisterCommand(id) {
-  commands.delete(id);
+function unregisterCommand(contents, id) {
+  commands.get(contents)?.delete(id);
   scheduleMenuRebuild();
 }
 
-function clearCommands() {
-  commands.clear();
+/** Forget one page's commands, or every page's when called without one. */
+function clearCommands(contents) {
+  if (contents) commands.delete(contents);
+  else commands.clear();
 }
 
-function listCommands() {
-  return [...commands.values()];
+function listCommands(contents) {
+  return [...(commands.get(contents)?.values() || [])];
 }
 
-/** Find a command by name, e.g. the settings entry the script registers. */
-function findCommand(namePattern) {
-  return listCommands().find((item) => namePattern.test(item.name));
+/** Would the menu read the same for both pages? */
+function hasSameCommands(a, b) {
+  const names = (contents) => JSON.stringify(listCommands(contents).map((item) => item.name));
+  return a === b || names(a) === names(b);
 }
 
 /**
@@ -88,8 +97,8 @@ function resetLoadState() {
 module.exports = {
   REBUILD_DEBOUNCE_MS,
   clearCommands,
-  findCommand,
   getLoadState,
+  hasSameCommands,
   listCommands,
   registerCommand,
   resetLoadState,
