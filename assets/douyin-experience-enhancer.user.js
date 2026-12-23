@@ -461,6 +461,11 @@
         };
         request.onsuccess = () => {
           this.db = request.result;
+          // LOCAL PATCH: clearing the site data closes the connection of every open
+          // window. Forget it, so the next save reopens instead of failing for good.
+          this.db.onclose = () => {
+            this.db = null;
+          };
           resolve(this.db);
         };
         request.onerror = () => reject(request.error);
@@ -491,6 +496,8 @@
             return [field, ((_a2 = record == null ? void 0 : record[field]) != null ? _a2 : 0) - ((_b = own == null ? void 0 : own[field]) != null ? _b : 0)];
           })
         ));
+      } else {
+        this.trackingBaselines.set(date, record != null ? record : {});
       }
       return record;
     }
@@ -504,11 +511,24 @@
       return new Promise((resolve, reject) => {
         const tx = db.transaction(this.storeName, "readwrite");
         const store = tx.objectStore(this.storeName);
-        store.put(record);
+        // LOCAL PATCH: several windows share this record. Add what this window counted
+        // since its last save to whatever is stored now; writing its own total back
+        // erased everything the other windows had counted.
+        const baseline = this.trackingBaselines.get(record.date) || {};
+        const merged = { date: record.date };
+        const request = store.get(record.date);
+        request.onsuccess = () => {
+          const stored = request.result || {};
+          for (const field of STAT_FIELDS) {
+            merged[field] = (stored[field] || 0) + (record[field] || 0) - (baseline[field] || 0);
+          }
+          store.put(merged);
+        };
         tx.oncomplete = () => {
           var _a2;
+          this.trackingBaselines.set(record.date, merged);
           (_a2 = this.directory) == null ? void 0 : _a2.markBrowserChanged();
-          resolve(record);
+          resolve(merged);
         };
         tx.onabort = () => reject(tx.error);
       });
@@ -1727,8 +1747,17 @@
         if (!this.currentRecord || this.flushedRevision === this.revision)
           return;
         const revision = this.revision;
-        await this.store.put({ ...this.currentRecord });
+        const record = { ...this.currentRecord };
+        const saved = await this.store.put(record);
         this.flushedRevision = revision;
+        // LOCAL PATCH: take over what other windows added, keeping what was counted
+        // here while the save was running.
+        if (this.currentRecord.date === saved.date) {
+          for (const field of STAT_FIELDS) {
+            this.currentRecord[field] += saved[field] - record[field];
+          }
+          this.emitUpdate();
+        }
       });
       this.flushQueue = result.catch(() => {
       });
@@ -2767,7 +2796,8 @@
           cells.push(`<div title="${title}" style="width: 100%; height: 100%; background: ${color}; border-radius: 2px;"></div>`);
         }
       }
-      const weekdayText = ["\u5468\u65E5", "", "\u5468\u4E00", "", "\u5468\u4E09", "", "\u5468\u4E94"];
+      // LOCAL PATCH: row 0 is Sunday, so Monday is row 1, Wednesday row 3, Friday row 5.
+      const weekdayText = ["\u5468\u65E5", "\u5468\u4E00", "", "\u5468\u4E09", "", "\u5468\u4E94", ""];
       const weekdayLabels = weekdayText.map((text) => `
                 <div style="font-size: 10px; color: rgba(255,255,255,0.55); display: flex; align-items: center; height: ${cellSize}px;">
                     ${text}
@@ -4119,6 +4149,7 @@
         return;
       this.prepareVideoForSeek(videoEl);
       this.trackWatchTime(videoEl);
+      this.countVideo(currentVideoUrl);
       if (this.handleNewVideo(currentVideoUrl)) {
         return;
       }
@@ -4157,6 +4188,15 @@
         }
       }, { passive: true });
     }
+    // LOCAL PATCH: a video only counts once the user is in this window. Checked on every
+    // tick rather than when the video changes, so one that came up by itself while they
+    // were in another program counts when they come back to it, and not otherwise.
+    countVideo(currentVideoUrl) {
+      if (!document.hasFocus() || this.seenVideoUrls.has(currentVideoUrl))
+        return;
+      this.seenVideoUrls.add(currentVideoUrl);
+      this.statsTracker.inc("videoCount", 1);
+    }
     handleNewVideo(currentVideoUrl) {
       if (currentVideoUrl !== this.lastVideoUrl) {
         this.lastVideoUrl = currentVideoUrl;
@@ -4165,10 +4205,6 @@
         this.aiDetector.reset();
         this.strategies.reset();
         this.assignSpeedModeDuration(true);
-        if (currentVideoUrl && !this.seenVideoUrls.has(currentVideoUrl)) {
-          this.seenVideoUrls.add(currentVideoUrl);
-          this.statsTracker.inc("videoCount", 1);
-        }
         this.applyAutoCleanScreenForCurrentVideo();
         console.log("===== \u65B0\u89C6\u9891\u5F00\u59CB =====");
         return true;
@@ -4210,7 +4246,9 @@
       if (!Number.isFinite(deltaMs) || deltaMs <= 0 || deltaMs > 5e3) {
         return;
       }
-      if (document.visibilityState !== "visible")
+      // LOCAL PATCH: this app keeps every page "visible", even behind other windows or
+      // minimized, so visibility cannot tell whether anyone is watching. Focus can.
+      if (document.visibilityState !== "visible" || !document.hasFocus())
         return;
       if (!videoEl || videoEl.paused)
         return;

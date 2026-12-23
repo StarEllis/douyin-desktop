@@ -77,7 +77,7 @@ async function repairUnloadablePage() {
     // The manual action is the thorough one: run the whole ladder instead of starting at
     // the gentlest rung.
     try {
-      const applied = await applyLadderStep(session.defaultSession, DOUYIN_ORIGIN, LADDER.length);
+      const applied = await applyLadderStep(session.defaultSession, DOUYIN_ORIGIN, LADDER.length, contents);
       log.warn('手动修复：已清除站点数据', applied);
     } catch (error) {
       log.error('手动修复失败', { error: String((error && error.message) || error) });

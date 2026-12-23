@@ -229,9 +229,56 @@ function isCaptchaState(state) {
     && state.bodyChildren < CAPTCHA_MAX_BODY_CHILDREN;
 }
 
-/** Clear the storage that breaks Douyin's anti-crawl challenge. Keeps the login. */
-async function clearDouyinSiteStorage(targetSession, origin = DOUYIN_ORIGIN) {
+/** How long the page may take to hand over or take back the watch statistics. */
+const STATS_TIMEOUT_MS = 2500;
+
+/**
+ * Page-side access to 体验增强's watch statistics.
+ *
+ * They live in Douyin's IndexedDB, so the repair used to erase the whole history along with
+ * the site's own state. The schema has to match the script's (`StatsStore.open`): whoever
+ * opens a missing database first creates it, and one without the store breaks the script.
+ *
+ * @param {object[]|null} records null to read, otherwise the records to write
+ */
+function statsExpression(records) {
+  return `(async (records) => {
+    const name = 'douyin-enhancer-stats';
+    if (!records && !(await indexedDB.databases()).some((db) => db.name === name)) return [];
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('dailyStats', { keyPath: 'date' });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('dailyStats', records ? 'readwrite' : 'readonly');
+        const store = tx.objectStore('dailyStats');
+        const request = records ? null : store.getAll();
+        if (records) records.forEach((record) => store.put(record));
+        tx.oncomplete = () => resolve(request ? request.result : records.length);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  })(${JSON.stringify(records)})`;
+}
+
+/**
+ * Clear the storage that breaks Douyin's anti-crawl challenge. Keeps the login, and - when
+ * the page is given - the watch statistics. Those are best effort: a page that does not
+ * answer must not stand in the way of the repair.
+ */
+async function clearDouyinSiteStorage(targetSession, origin = DOUYIN_ORIGIN, contents = null) {
+  const run = (records) => withTimeout(
+    contents.executeJavaScript(statsExpression(records), true), STATS_TIMEOUT_MS, null,
+  ).catch(() => null);
+
+  const stats = contents ? await run(null) : null;
   await targetSession.clearStorageData({ origin, storages: STORAGES });
+  if (Array.isArray(stats) && stats.length) await run(stats);
 }
 
 /**
@@ -280,9 +327,10 @@ async function clearAntiCrawlCookies(targetSession, origin = DOUYIN_ORIGIN, time
  * failure as a *string* under that name, and an empty array is truthy, so sharing the
  * field made every successful repair look like a failure.
  *
+ * @param {Electron.WebContents} [contents] the page under repair, to keep its watch statistics
  * @returns {Promise<{ actions: string[], removedCookies: string[], stepFailures: object[] }>}
  */
-async function applyLadderStep(targetSession, origin, round) {
+async function applyLadderStep(targetSession, origin, round, contents) {
   const index = Math.min(Math.max(round, 1), LADDER.length) - 1;
   const { actions } = LADDER[index];
   const removedCookies = [];
@@ -290,7 +338,7 @@ async function applyLadderStep(targetSession, origin, round) {
 
   for (const action of actions) {
     try {
-      if (action === 'storage') await clearDouyinSiteStorage(targetSession, origin);
+      if (action === 'storage') await clearDouyinSiteStorage(targetSession, origin, contents);
       else if (action === 'anti-crawl-cookies') removedCookies.push(...await clearAntiCrawlCookies(targetSession, origin));
       else if (action === 'http-cache') await targetSession.clearCache();
     } catch (error) {
@@ -384,7 +432,7 @@ function attachBlankPageRecovery(contents, options = {}) {
       // Backstop for anything inside the step that talks to another process: if it never
       // answers, keep climbing rather than waiting forever on a black window.
       applied = await withTimeout(
-        applyLadderStep(targetSession, origin, round),
+        applyLadderStep(targetSession, origin, round, contents),
         STEP_TIMEOUT_MS,
         { actions: [], removedCookies: [], stepFailures: [], timedOut: true },
       );
